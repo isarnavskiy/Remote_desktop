@@ -201,8 +201,10 @@ class Connection(
                         "только если уверены.", true,
                 )
                 !tcpConnected && anyTcpReached -> listener.onDisconnected(
-                    "ПК принял подключение, но защищённое соединение не установилось: ${humanize(e)}. " +
-                        "Перезапустите RemoteDesk Host на ПК; если не поможет — пришлите host.log.", false,
+                    "Адрес $tcpReachedAddress принял подключение, но не ответил как RemoteDesk (${humanize(e)}).\n" +
+                        "Обычно это значит, что подключение перехватил не ваш ПК: VPN или «защита» на телефоне, " +
+                        "гостевой Wi-Fi или другая сеть. Проверьте, что телефон в том же Wi-Fi, что и ПК, " +
+                        "и что на телефоне не включены другие VPN.", false,
                 )
                 !tcpConnected -> listener.onDisconnected(unreachableReason(e), false, unreachable = true)
                 else -> listener.onDisconnected(humanize(e), false)
@@ -310,6 +312,7 @@ class Connection(
 
     @Volatile private var pinMismatch = false
     @Volatile private var anyTcpReached = false
+    @Volatile private var tcpReachedAddress: String? = null
 
     /**
      * Пробуем все адреса ПК одновременно (первый — сразу, остальные с шагом 250 мс).
@@ -335,6 +338,7 @@ class Connection(
                     raw.receiveBufferSize = 1 shl 20
                     raw.connect(InetSocketAddress(addr, port), 6000)
                     anyTcpReached = true
+                    tcpReachedAddress = addr
                     ssl = ctx.socketFactory.createSocket(raw, addr, port, true) as SSLSocket
                     ssl.soTimeout = 7000
                     try {

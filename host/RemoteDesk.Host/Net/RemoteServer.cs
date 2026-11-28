@@ -67,6 +67,7 @@ public sealed class RemoteServer
             ? $"{(ep.Address.IsIPv4MappedToIPv6 ? ep.Address.MapToIPv4() : ep.Address)}"
             : "?";
 
+        Log.Info($"Входящее подключение от {remote}");
         if (!await _handshakeSlots.WaitAsync(0, ct))
         {
             tcp.Dispose(); // слишком много одновременных попыток

@@ -124,7 +124,8 @@ internal static class Program
             using var cert = CertificateManager.LoadOrCreate();
             var certHash = CertificateManager.Sha256(cert);
             Log.Info($"RemoteDesk Host запущен. Порт {cfg.Port}, отпечаток {CertificateManager.FormatFingerprint(certHash)}, " +
-                     $"администратор: {Installer.IsElevated()}");
+                     $"администратор: {Installer.IsElevated()}, exe: {Environment.ProcessPath}");
+            Log.Info("Адреса: " + string.Join(", ", NetworkInfo.LocalAddresses().Select(a => $"{a.Address} ({a.Interface})")));
 
             using var cts = new CancellationTokenSource();
             var ui = new TrayUi(cfg, certHash);
