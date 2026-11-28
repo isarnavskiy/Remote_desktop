@@ -14,6 +14,7 @@ internal static class Program
           RemoteDeskHost.exe                 запуск (значок в трее); при первом запуске — настройка
           RemoteDeskHost.exe setup           задать пароль, создать сертификат, показать отпечаток
           RemoteDeskHost.exe install         автозапуск с правами администратора + правило брандмауэра
+          RemoteDeskHost.exe firewall        только открыть порт в брандмауэре (локальная сеть + Tailscale)
           RemoteDeskHost.exe uninstall       убрать автозапуск и правило брандмауэра
           RemoteDeskHost.exe console         запуск с выводом лога в консоль (отладка)
           RemoteDeskHost.exe fingerprint     показать отпечаток сертификата
@@ -60,6 +61,8 @@ internal static class Program
                     return 0;
                 case "install":
                     return Installer.Install(args);
+                case "firewall":
+                    return Installer.Firewall(args);
                 case "uninstall":
                     return Installer.Uninstall(args);
                 case "uac-secure-desktop":
@@ -106,6 +109,8 @@ internal static class Program
             if (!withConsole) ConsoleUi.Close();
         }
 
+        EnsureFirewall(cfg);
+
         using var cert = CertificateManager.LoadOrCreate();
         var fingerprint = CertificateManager.FormatFingerprint(CertificateManager.Sha256(cert));
         Log.Info($"RemoteDesk Host запущен. Порт {cfg.Port}, отпечаток {fingerprint}");
@@ -134,6 +139,25 @@ internal static class Program
         try { serverTask.Wait(2000); } catch { }
         Log.Info("RemoteDesk Host остановлен");
         return 0;
+    }
+
+    /// <summary>
+    /// Без правила брандмауэра Windows молча отбрасывает входящие пакеты, а телефон видит только
+    /// «ПК не отвечает (таймаут)». Поэтому при запуске проверяем правило и предлагаем добавить.
+    /// </summary>
+    private static void EnsureFirewall(HostConfig cfg)
+    {
+        if (Installer.HasFirewallRule()) return;
+        Log.Warn("Правило брандмауэра не найдено");
+        var answer = MessageBox.Show(
+            $"Брандмауэр Windows не пропускает подключения к порту {cfg.Port}: телефон будет писать «ПК не отвечает».\n\n" +
+            "Открыть порт только для домашней сети и Tailscale? (понадобятся права администратора)",
+            "RemoteDesk Host", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+        if (answer != DialogResult.Yes) return;
+        int rc = Installer.RelaunchElevated(new[] { "firewall", "--quiet" });
+        if (rc != 0 || !Installer.HasFirewallRule())
+            MessageBox.Show("Не удалось добавить правило. Запустите «RemoteDeskHost.exe install» от имени администратора.",
+                "RemoteDesk Host", MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
     private static void Setup(bool force)

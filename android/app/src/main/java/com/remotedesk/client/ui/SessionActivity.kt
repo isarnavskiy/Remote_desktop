@@ -297,13 +297,14 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
         this.rttMs = rttMs
     }
 
-    override fun onDisconnected(reason: String, fatal: Boolean) = runOnUiThread {
+    override fun onDisconnected(reason: String, fatal: Boolean, unreachable: Boolean) = runOnUiThread {
         connection = null
         if (!started) return@runOnUiThread
         if (fatal) {
             showFatal(reason)
         } else {
-            showStatus("$reason\nПереподключение через ${reconnectDelayMs / 1000} с…")
+            val hint = if (unreachable) "\n\n" + NetworkHints.forUnreachable(this, host.address, host.port) else ""
+            showStatus("$reason$hint\n\nПереподключение через ${reconnectDelayMs / 1000} с…")
             ui.removeCallbacks(reconnect)
             ui.postDelayed(reconnect, reconnectDelayMs)
             reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(8000)

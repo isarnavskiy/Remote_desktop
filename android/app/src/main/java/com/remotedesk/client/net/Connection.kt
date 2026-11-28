@@ -40,8 +40,11 @@ class Connection(
         fun onClipboard(text: String)
         fun onStatus(text: String)
         fun onPong(rttMs: Long)
-        /** fatal = переподключаться бессмысленно (неверный пароль, подмена сертификата…). */
-        fun onDisconnected(reason: String, fatal: Boolean)
+        /**
+         * fatal = переподключаться бессмысленно (неверный пароль, подмена сертификата…).
+         * unreachable = до ПК не удалось даже достучаться по TCP (сеть, адрес, брандмауэр).
+         */
+        fun onDisconnected(reason: String, fatal: Boolean, unreachable: Boolean = false)
     }
 
     private val sendQueue = LinkedBlockingQueue<ByteArray>()
@@ -111,6 +114,7 @@ class Connection(
 
     private fun runReader() {
         val trust = PinningTrustManager(pinnedSha256Hex)
+        var tcpConnected = false
         try {
             val ctx = SSLContext.getInstance("TLS")
             ctx.init(null, arrayOf(trust), SecureRandom())
@@ -119,6 +123,7 @@ class Connection(
             raw.tcpNoDelay = true
             raw.receiveBufferSize = 1 shl 20
             raw.connect(InetSocketAddress(address, port), 8000)
+            tcpConnected = true
             val ssl = ctx.socketFactory.createSocket(raw, address, port, true) as SSLSocket
             socket = ssl
             if (closed) { ssl.close(); return }
@@ -182,6 +187,7 @@ class Connection(
                         "кто-то может перехватывать соединение. Сбросьте отпечаток в настройках ПК, " +
                         "только если уверены.", true,
                 )
+                !tcpConnected -> listener.onDisconnected(unreachableReason(e), false, unreachable = true)
                 else -> listener.onDisconnected(humanize(e), false)
             }
         }
@@ -272,6 +278,13 @@ class Connection(
     }
 
     private fun writeFrame(output: DataOutputStream, data: ByteArray) = output.write(data)
+
+    private fun unreachableReason(e: Exception): String = when (e) {
+        is java.net.SocketTimeoutException -> "ПК $address:$port не отвечает"
+        is java.net.ConnectException -> "ПК $address отклонил подключение к порту $port (хост не запущен?)"
+        is java.net.UnknownHostException -> "Адрес $address не найден"
+        else -> "Нет связи с $address:$port (${e.message ?: e.javaClass.simpleName})"
+    }
 
     private fun humanize(e: Exception): String = when (e) {
         is java.net.SocketTimeoutException -> "ПК не отвечает (таймаут)"
