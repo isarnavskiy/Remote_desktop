@@ -1,0 +1,236 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using RemoteDesk.Host.Net;
+using RemoteDesk.Host.Ui;
+
+namespace RemoteDesk.Host;
+
+internal static class Program
+{
+    private const string Usage = """
+        RemoteDesk Host — сервер удалённого рабочего стола для Android-клиента.
+
+        Команды:
+          RemoteDeskHost.exe                 запуск (значок в трее); при первом запуске — настройка
+          RemoteDeskHost.exe setup           задать пароль, создать сертификат, показать отпечаток
+          RemoteDeskHost.exe install         автозапуск с правами администратора + правило брандмауэра
+          RemoteDeskHost.exe uninstall       убрать автозапуск и правило брандмауэра
+          RemoteDeskHost.exe console         запуск с выводом лога в консоль (отладка)
+          RemoteDeskHost.exe fingerprint     показать отпечаток сертификата
+          RemoteDeskHost.exe reset-cert      пересоздать сертификат (телефон попросит подтвердить заново)
+          RemoteDeskHost.exe uac-secure-desktop off|on
+                                             окна UAC на обычном рабочем столе (видны удалённо) или на защищённом
+        """;
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Log.Init();
+
+        var cmd = args.Length > 0 ? args[0].Trim().TrimStart('-', '/').ToLowerInvariant() : "run";
+        try
+        {
+            switch (cmd)
+            {
+                case "run":
+                    return Run(withConsole: false);
+                case "console":
+                    return Run(withConsole: true);
+                case "setup":
+                    ConsoleUi.Open();
+                    Setup(force: true);
+                    ConsoleUi.Pause();
+                    return 0;
+                case "fingerprint":
+                    ConsoleUi.Open();
+                    using (var cert = CertificateManager.LoadOrCreate())
+                        Console.WriteLine("Отпечаток: " + CertificateManager.FormatFingerprint(CertificateManager.Sha256(cert)));
+                    ConsoleUi.Pause();
+                    return 0;
+                case "reset-cert":
+                    ConsoleUi.Open();
+                    CertificateManager.Delete();
+                    using (var cert = CertificateManager.LoadOrCreate())
+                        Console.WriteLine("Новый отпечаток: " + CertificateManager.FormatFingerprint(CertificateManager.Sha256(cert)));
+                    Console.WriteLine("Перезапустите хост. На телефоне сбросьте отпечаток в настройках ПК.");
+                    ConsoleUi.Pause();
+                    return 0;
+                case "install":
+                    return Installer.Install(args);
+                case "uninstall":
+                    return Installer.Uninstall(args);
+                case "uac-secure-desktop":
+                    return Installer.SetUacSecureDesktop(args);
+                case "selftest":
+                    return SelfTest.Run(args);
+                default:
+                    ConsoleUi.Open();
+                    Console.WriteLine(Usage);
+                    ConsoleUi.Pause();
+                    return cmd is "help" or "h" or "?" ? 0 : 1;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Необработанная ошибка", ex);
+            MessageBox.Show(ex.Message, "RemoteDesk Host", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 2;
+        }
+    }
+
+    private static int Run(bool withConsole)
+    {
+        using var mutex = new Mutex(true, @"Local\RemoteDeskHost", out bool first);
+        if (!first)
+        {
+            if (withConsole) { ConsoleUi.Open(); Console.WriteLine("Хост уже запущен."); ConsoleUi.Pause(); }
+            return 0;
+        }
+
+        if (withConsole)
+        {
+            ConsoleUi.Open();
+            Log.ConsoleEnabled = true;
+        }
+
+        var cfg = HostConfig.Load();
+        if (!cfg.IsConfigured)
+        {
+            if (!withConsole) ConsoleUi.Open();
+            Setup(force: false);
+            cfg = HostConfig.Load();
+            if (!cfg.IsConfigured) return 1;
+            if (!withConsole) ConsoleUi.Close();
+        }
+
+        using var cert = CertificateManager.LoadOrCreate();
+        var fingerprint = CertificateManager.FormatFingerprint(CertificateManager.Sha256(cert));
+        Log.Info($"RemoteDesk Host запущен. Порт {cfg.Port}, отпечаток {fingerprint}");
+
+        using var cts = new CancellationTokenSource();
+        var ui = new TrayUi(fingerprint, cfg.Port);
+        var server = new RemoteServer(cfg, cert, ui);
+        ui.DisconnectRequested += server.DisconnectActive;
+
+        var serverTask = Task.Run(() => server.RunAsync(cts.Token));
+        serverTask.ContinueWith(t =>
+        {
+            if (t.IsFaulted)
+            {
+                var ex = t.Exception!.GetBaseException();
+                Log.Error("Сервер остановился", ex);
+                MessageBox.Show(
+                    $"Не удалось запустить сервер на порту {cfg.Port}:\n{ex.Message}\n\nВозможно, хост уже запущен или порт занят.",
+                    "RemoteDesk Host", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                ui.ExitThread();
+            }
+        }, TaskScheduler.Default);
+
+        Application.Run(ui);
+        cts.Cancel();
+        try { serverTask.Wait(2000); } catch { }
+        Log.Info("RemoteDesk Host остановлен");
+        return 0;
+    }
+
+    private static void Setup(bool force)
+    {
+        var cfg = HostConfig.Load();
+        Console.WriteLine("=== Настройка RemoteDesk Host ===");
+        Console.WriteLine();
+        if (cfg.IsConfigured && !force) return;
+
+        Console.WriteLine("Придумайте пароль для подключения с телефона (минимум 8 символов).");
+        Console.WriteLine("Совет: длинная фраза надёжнее короткого сложного пароля.");
+        string password;
+        while (true)
+        {
+            Console.Write("Пароль: ");
+            password = ConsoleUi.ReadPassword();
+            if (password.Length < 8) { Console.WriteLine("Слишком короткий."); continue; }
+            Console.Write("Повторите: ");
+            if (ConsoleUi.ReadPassword() != password) { Console.WriteLine("Не совпадает, ещё раз."); continue; }
+            break;
+        }
+
+        Console.Write($"Порт [{cfg.Port}]: ");
+        var portText = Console.ReadLine();
+        if (int.TryParse(portText, out int port) && port is > 1024 and < 65536) cfg.Port = port;
+
+        Console.WriteLine("Считаю ключ из пароля…");
+        cfg.SetPassword(password);
+        cfg.Save();
+
+        using var cert = CertificateManager.LoadOrCreate();
+        Console.WriteLine();
+        Console.WriteLine("Готово. Отпечаток сертификата этого ПК:");
+        Console.WriteLine();
+        Console.WriteLine("    " + CertificateManager.FormatFingerprint(CertificateManager.Sha256(cert)));
+        Console.WriteLine();
+        Console.WriteLine("Телефон покажет его при первом подключении: сверьте символы.");
+        Console.WriteLine("Адреса этого ПК:");
+        foreach (var (addr, iface) in NetworkInfo.LocalAddresses())
+            Console.WriteLine($"    {addr}   ({iface})");
+        Console.WriteLine();
+        Console.WriteLine("Дальше: запустите «RemoteDeskHost.exe install» от имени администратора,");
+        Console.WriteLine("чтобы хост стартовал при входе в Windows и мог управлять окнами администратора.");
+    }
+}
+
+internal static class ConsoleUi
+{
+    private static bool _opened;
+
+    public static void Open()
+    {
+        if (_opened) return;
+        // Приложение собрано как WinExe (без окна). Консоль создаём только когда она нужна.
+        // Всегда отдельное окно: при подключении к родительскому cmd ввод пароля конфликтует с самим cmd.
+        AllocConsole();
+        _opened = true;
+        try
+        {
+            Console.OutputEncoding = Encoding.UTF8;
+            Console.InputEncoding = Encoding.UTF8;
+        }
+        catch { }
+        Console.WriteLine();
+    }
+
+    public static void Pause()
+    {
+        if (!_opened) return;
+        Console.WriteLine();
+        Console.WriteLine("Нажмите любую клавишу…");
+        try { Console.ReadKey(true); } catch { }
+    }
+
+    public static void Close()
+    {
+        if (!_opened) return;
+        FreeConsole();
+        _opened = false;
+    }
+
+    public static string ReadPassword()
+    {
+        var sb = new StringBuilder();
+        while (true)
+        {
+            var key = Console.ReadKey(intercept: true);
+            if (key.Key == ConsoleKey.Enter) { Console.WriteLine(); return sb.ToString(); }
+            if (key.Key == ConsoleKey.Backspace)
+            {
+                if (sb.Length > 0) { sb.Length--; Console.Write("\b \b"); }
+                continue;
+            }
+            if (!char.IsControl(key.KeyChar)) { sb.Append(key.KeyChar); Console.Write('*'); }
+        }
+    }
+
+    [DllImport("kernel32.dll")] private static extern bool AllocConsole();
+    [DllImport("kernel32.dll")] private static extern bool FreeConsole();
+}

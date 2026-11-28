@@ -1,0 +1,7 @@
+<resources>
+    <color name="brand">#2563EB</color>
+    <color name="brand_dark">#1E3A8A</color>
+    <color name="accent">#06B6D4</color>
+    <color name="bar_bg">#CC111827</color>
+    <color name="key_bg">#33FFFFFF</color>
+</resources>

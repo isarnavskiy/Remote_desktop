@@ -1,0 +1,25 @@
+# .NET
+bin/
+obj/
+out/
+*.user
+.vs/
+
+# Android / Gradle
+.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+.kotlin/
+captures/
+
+# Секреты подписи — никогда не коммитить
+*.jks
+*.keystore
+keystore.properties
+
+# OS
+.DS_Store
+Thumbs.db

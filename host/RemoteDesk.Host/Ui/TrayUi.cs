@@ -1,0 +1,195 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+namespace RemoteDesk.Host.Ui;
+
+/// <summary>То, что нужно сеансу от «рабочего стола»: уведомления, буфер обмена, запрет сна.</summary>
+public interface IHostUi
+{
+    event Action<string>? LocalClipboardChanged;
+    void Notify(string title, string text);
+    void SessionStarted(string clientName, string remote);
+    void SessionEnded();
+    void SetClipboard(string text);
+}
+
+/// <summary>
+/// Значок в трее. Работает в UI-потоке (STA), там же живут буфер обмена и
+/// SetThreadExecutionState — им нужен постоянный поток с циклом сообщений.
+/// </summary>
+public sealed class TrayUi : ApplicationContext, IHostUi
+{
+    private readonly NotifyIcon _icon;
+    private readonly SynchronizationContext _ui;
+    private readonly System.Windows.Forms.Timer _clipboardTimer;
+    private readonly string _fingerprint;
+    private readonly int _port;
+    private readonly ToolStripMenuItem _statusItem;
+    private readonly ToolStripMenuItem _disconnectItem;
+    private uint _clipboardSeq;
+    private string? _lastRemoteClipboard;
+    private bool _sessionActive;
+
+    public event Action<string>? LocalClipboardChanged;
+    public event Action? DisconnectRequested;
+
+    public TrayUi(string fingerprint, int port)
+    {
+        _fingerprint = fingerprint;
+        _port = port;
+        _ui = new WindowsFormsSynchronizationContext();
+        SynchronizationContext.SetSynchronizationContext(_ui);
+
+        _statusItem = new ToolStripMenuItem($"Ожидание подключения (порт {port})") { Enabled = false };
+        _disconnectItem = new ToolStripMenuItem("Отключить клиента", null, (_, _) => DisconnectRequested?.Invoke())
+        {
+            Enabled = false,
+        };
+
+        var menu = new ContextMenuStrip();
+        menu.Items.Add(new ToolStripMenuItem("RemoteDesk Host") { Enabled = false, Font = new Font(menu.Font, FontStyle.Bold) });
+        menu.Items.Add(_statusItem);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(new ToolStripMenuItem($"Отпечаток: {fingerprint}", null, (_, _) => ShowFingerprint()));
+        menu.Items.Add(new ToolStripMenuItem("Адреса этого ПК…", null, (_, _) => ShowAddresses()));
+        menu.Items.Add(_disconnectItem);
+        menu.Items.Add(new ToolStripMenuItem("Открыть папку с логами", null, (_, _) => OpenLogs()));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(new ToolStripMenuItem("Выход", null, (_, _) => ExitThread()));
+
+        _icon = new NotifyIcon
+        {
+            Icon = SystemIcons.Shield,
+            Text = "RemoteDesk: ожидание",
+            Visible = true,
+            ContextMenuStrip = menu,
+        };
+        _icon.DoubleClick += (_, _) => ShowFingerprint();
+
+        _clipboardSeq = GetClipboardSequenceNumber();
+        _clipboardTimer = new System.Windows.Forms.Timer { Interval = 400 };
+        _clipboardTimer.Tick += (_, _) => PollClipboard();
+        _clipboardTimer.Start();
+    }
+
+    public void Notify(string title, string text) =>
+        _ui.Post(_ => _icon.ShowBalloonTip(5000, title, text, ToolTipIcon.Info), null);
+
+    public void SessionStarted(string clientName, string remote) => _ui.Post(_ =>
+    {
+        _sessionActive = true;
+        _statusItem.Text = $"Подключён: {clientName} ({remote})";
+        _icon.Text = Truncate($"RemoteDesk: {clientName}", 63);
+        _disconnectItem.Enabled = true;
+        // Не даём ПК уснуть и погасить экран, пока идёт сеанс:
+        // Desktop Duplication не отдаёт кадры с выключенного дисплея.
+        SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+        _clipboardSeq = GetClipboardSequenceNumber();
+    }, null);
+
+    public void SessionEnded() => _ui.Post(_ =>
+    {
+        _sessionActive = false;
+        _statusItem.Text = $"Ожидание подключения (порт {_port})";
+        _icon.Text = "RemoteDesk: ожидание";
+        _disconnectItem.Enabled = false;
+        SetThreadExecutionState(ES_CONTINUOUS);
+    }, null);
+
+    public void SetClipboard(string text) => _ui.Post(_ =>
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                _lastRemoteClipboard = text;
+                Clipboard.SetText(text);
+                break;
+            }
+            catch (ExternalException)
+            {
+                Thread.Sleep(50); // буфер занят другим приложением
+            }
+        }
+        _clipboardSeq = GetClipboardSequenceNumber();
+    }, null);
+
+    private void PollClipboard()
+    {
+        uint seq = GetClipboardSequenceNumber();
+        if (seq == _clipboardSeq) return;
+        _clipboardSeq = seq;
+        if (!_sessionActive) return;
+        try
+        {
+            if (!Clipboard.ContainsText()) return;
+            var text = Clipboard.GetText();
+            if (text.Length == 0 || text.Length > 1_000_000 || text == _lastRemoteClipboard) return;
+            _lastRemoteClipboard = text;
+            LocalClipboardChanged?.Invoke(text);
+        }
+        catch (ExternalException)
+        {
+            // занято, попробуем на следующем тике
+            _clipboardSeq = 0;
+        }
+    }
+
+    private void ShowFingerprint() => MessageBox.Show(
+        $"Отпечаток сертификата этого ПК:\n\n{_fingerprint}\n\n" +
+        "При первом подключении телефон покажет отпечаток. Он должен совпасть с этим. " +
+        "Если не совпадает, не подключайтесь: кто-то может перехватывать соединение.",
+        "RemoteDesk: отпечаток", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+    private void ShowAddresses()
+    {
+        var lines = NetworkInfo.LocalAddresses().Select(a => $"{a.Address}   ({a.Interface})");
+        MessageBox.Show(
+            "Адреса, по которым можно подключиться (порт " + _port + "):\n\n" + string.Join("\n", lines) +
+            "\n\nАдрес 100.x.x.x — это Tailscale, работает из любой сети.",
+            "RemoteDesk: адреса", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private static void OpenLogs()
+    {
+        try { Process.Start(new ProcessStartInfo("explorer.exe", Paths.DataDir) { UseShellExecute = true }); }
+        catch { }
+    }
+
+    protected override void ExitThreadCore()
+    {
+        _clipboardTimer.Stop();
+        _icon.Visible = false;
+        _icon.Dispose();
+        SetThreadExecutionState(ES_CONTINUOUS);
+        base.ExitThreadCore();
+    }
+
+    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
+
+    private const uint ES_CONTINUOUS = 0x80000000, ES_SYSTEM_REQUIRED = 0x00000001, ES_DISPLAY_REQUIRED = 0x00000002;
+
+    [DllImport("kernel32.dll")]
+    private static extern uint SetThreadExecutionState(uint esFlags);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
+}
+
+public static class NetworkInfo
+{
+    public static IEnumerable<(string Address, string Interface)> LocalAddresses()
+    {
+        foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+            if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
+            foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+            {
+                if (ua.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
+                yield return (ua.Address.ToString(), ni.Name);
+            }
+        }
+    }
+}

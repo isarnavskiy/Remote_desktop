@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black">
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <TextureView
+            android:id="@+id/video"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <com.remotedesk.client.input.KeyboardInputView
+            android:id="@+id/keyboardSink"
+            android:layout_width="1dp"
+            android:layout_height="1dp" />
+
+        <TextView
+            android:id="@+id/statusText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:layout_margin="32dp"
+            android:background="@color/bar_bg"
+            android:gravity="center"
+            android:padding="16dp"
+            android:textColor="@android:color/white"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/statsText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_margin="6dp"
+            android:alpha="0.6"
+            android:shadowColor="@android:color/black"
+            android:shadowRadius="3"
+            android:textColor="@android:color/white"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/menuHandle"
+            android:layout_width="56dp"
+            android:layout_height="28dp"
+            android:layout_gravity="top|center_horizontal"
+            android:alpha="0.7"
+            android:background="@color/bar_bg"
+            android:gravity="center"
+            android:text="≡"
+            android:textColor="@android:color/white"
+            android:textSize="18sp" />
+
+        <HorizontalScrollView
+            android:id="@+id/topBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top"
+            android:layout_marginTop="28dp"
+            android:background="@color/bar_bg"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:orientation="horizontal">
+
+                <Button android:id="@+id/btnKeyboard" style="@style/BarButton"
+                    android:layout_width="wrap_content" android:layout_height="match_parent"
+                    android:text="⌨ Клавиатура" />
+                <Button android:id="@+id/btnMode" style="@style/BarButton"
+                    android:layout_width="wrap_content" android:layout_height="match_parent"
+                    android:text="Тачпад" />
+                <Button android:id="@+id/btnMonitor" style="@style/BarButton"
+                    android:layout_width="wrap_content" android:layout_height="match_parent"
+                    android:text="🖥 Монитор" />
+                <Button android:id="@+id/btnQuality" style="@style/BarButton"
+                    android:layout_width="wrap_content" android:layout_height="match_parent"
+                    android:text="Качество" />
+                <Button android:id="@+id/btnZoom" style="@style/BarButton"
+                    android:layout_width="wrap_content" android:layout_height="match_parent"
+                    android:text="1:1" />
+                <Button android:id="@+id/btnClipboard" style="@style/BarButton"
+                    android:layout_width="wrap_content" android:layout_height="match_parent"
+                    android:text="📋 → ПК" />
+                <Button android:id="@+id/btnTaskMgr" style="@style/BarButton"
+                    android:layout_width="wrap_content" android:layout_height="match_parent"
+                    android:text="Диспетчер задач" />
+                <Button android:id="@+id/btnDisconnect" style="@style/BarButton"
+                    android:layout_width="wrap_content" android:layout_height="match_parent"
+                    android:text="✕ Отключиться" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <HorizontalScrollView
+            android:id="@+id/keysBar"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_gravity="bottom"
+            android:background="@color/bar_bg"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/keysRow"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+    </FrameLayout>
+</FrameLayout>
