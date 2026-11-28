@@ -69,7 +69,11 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-X
+      - name: Сборка
+        shell: pwsh
+        run: |
+          $v = (Get-Content VERSION -Raw).Trim()
+          dotnet publish host/RemoteDesk.Host/RemoteDesk.Host.csproj -c Release -o out "-p:Version=$v"
 
       - name: ffmpeg (сборка BtbN, GPL, с NVENC/AMF/QSV/x264)
         shell: pwsh
