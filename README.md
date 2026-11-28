@@ -86,7 +86,7 @@
 
 ## 🛠 Сборка из исходников
 
-APK и хост собираются автоматически в [GitHub Actions](https://github.com/isarnavskiy/Remote_desktop/actions) при каждом пуше, а при теге `v*` публикуется релиз с кнопками выше.
+APK и хост собираются автоматически в [GitHub Actions](https://github.com/isarnavskiy/Remote_desktop/actions) при каждом пуше в `main`, и релиз `v<VERSION>` с кнопками выше обновляется сам.
 
 ```bash
 # Android (JDK 17 + Android SDK)
@@ -97,7 +97,7 @@ dotnet publish host/RemoteDesk.Host -c Release -o out
 # и положите ffmpeg.exe рядом с RemoteDeskHost.exe
 ```
 
-Новый релиз: `git tag v0.2.0 && git push origin v0.2.0`.
+Новая версия: поменяйте число в файле [`VERSION`](VERSION) и запушьте.
 
 ## ⚠️ Ограничения текущей версии
 
