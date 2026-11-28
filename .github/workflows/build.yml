@@ -10,9 +10,11 @@ on:
 permissions:
   contents: write
 
+# Версия берётся из файла VERSION. Каждый пуш в main публикует (или обновляет) релиз v<VERSION>,
+# поэтому кнопки «Скачать» в README всегда ведут на свежую сборку.
+# Новая версия = поменять VERSION и запушить.
 env:
   VERSION_CODE: ${{ github.run_number }}
-  VERSION_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('0.1.{0}-dev', github.run_number) }}
 
 jobs:
   android:
@@ -31,6 +33,9 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Версия
+        run: echo "VERSION_NAME=$(tr -d '[:space:]' < ../VERSION)" >> "$GITHUB_ENV"
+
       - name: Ключ подписи (если задан в Secrets)
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -44,7 +49,7 @@ jobs:
       - name: Тесты и сборка
         run: |
           chmod +x gradlew
-          VERSION_NAME="${VERSION_NAME#v}" ./gradlew --no-daemon testDebugUnitTest assembleRelease
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease
 
       - name: Переименовать APK
         run: cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/RemoteDesk.apk"
@@ -65,11 +70,7 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Сборка
-        shell: pwsh
-        run: |
-          $v = "$env:VERSION_NAME".TrimStart('v') -replace '-dev$',''
-          dotnet publish host/RemoteDesk.Host/RemoteDesk.Host.csproj -c Release -o out "-p:Version=$v"
+X
 
       - name: ffmpeg (сборка BtbN, GPL, с NVENC/AMF/QSV/x264)
         shell: pwsh
@@ -105,18 +106,30 @@ jobs:
 
   release:
     name: GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: [android, windows]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Версия
+        run: echo "VERSION_NAME=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_ENV"
+
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
 
       - uses: softprops/action-gh-release@v2
         with:
-          name: RemoteDesk ${{ github.ref_name }}
-          generate_release_notes: true
+          tag_name: v${{ env.VERSION_NAME }}
+          target_commitish: ${{ github.sha }}
+          name: RemoteDesk ${{ env.VERSION_NAME }}
+          make_latest: true
+          body: |
+            **📱 Телефон:** скачайте `RemoteDesk.apk` и установите.
+            **🖥 ПК:** скачайте `RemoteDeskHost-win-x64.zip`, распакуйте, запустите `RemoteDeskHost.exe`, затем `RemoteDeskHost.exe install`.
+
+            Инструкция: [docs/SETUP.md](https://github.com/${{ github.repository }}/blob/main/docs/SETUP.md) · сборка ${{ github.run_number }} (`${{ github.sha }}`)
           files: |
             RemoteDesk.apk
             RemoteDeskHost-win-x64.zip
