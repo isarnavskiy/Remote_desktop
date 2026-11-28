@@ -5,51 +5,102 @@
     android:layout_height="match_parent"
     android:fitsSystemWindows="true">
 
-    <ListView
-        android:id="@+id/hostList"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:divider="@null"
-        android:paddingTop="8dp"
-        android:paddingBottom="96dp"
-        android:clipToPadding="false" />
-
     <LinearLayout
-        android:id="@+id/emptyView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:gravity="center"
-        android:orientation="vertical"
-        android:padding="32dp">
+        android:orientation="vertical">
 
         <TextView
-            android:layout_width="wrap_content"
+            android:id="@+id/tailscaleBanner"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="🖥️"
-            android:textSize="64sp" />
+            android:layout_margin="12dp"
+            android:background="@drawable/banner_bg"
+            android:padding="14dp"
+            android:textAppearance="?attr/textAppearanceBodyMedium"
+            android:textColor="@android:color/white"
+            android:visibility="gone" />
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="Добавьте свой компьютер"
-            android:textAppearance="?attr/textAppearanceHeadlineSmall" />
+        <ListView
+            android:id="@+id/hostList"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:clipToPadding="false"
+            android:divider="@null"
+            android:paddingTop="4dp"
+            android:paddingBottom="96dp" />
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:gravity="center"
-            android:text="Запустите RemoteDesk Host на ПК, затем нажмите «+» и введите адрес и пароль.\nИз любой сети удобнее всего подключаться через Tailscale (адрес 100.x.x.x)."
-            android:textAppearance="?attr/textAppearanceBodyMedium" />
+        <ScrollView
+            android:id="@+id/emptyView"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:padding="28dp">
+
+                <ImageView
+                    android:layout_width="96dp"
+                    android:layout_height="96dp"
+                    android:layout_marginTop="24dp"
+                    android:contentDescription="@null"
+                    android:src="@mipmap/ic_launcher" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    android:text="Подключим ваш компьютер"
+                    android:textAppearance="?attr/textAppearanceHeadlineSmall" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    android:lineSpacingExtra="6dp"
+                    android:text="1.  На компьютере скачайте и запустите RemoteDesk Host.\n2.  На экране ПК появится QR-код.\n3.  Нажмите кнопку ниже и наведите камеру на код.\n\nПароль и адрес вводить не нужно. Дома приложение подключается по Wi-Fi, вне дома — через Tailscale, само."
+                    android:textAppearance="?attr/textAppearanceBodyLarge" />
+
+                <TextView
+                    android:id="@+id/hostDownload"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:padding="8dp"
+                    android:text="Где скачать RemoteDesk Host для ПК ›"
+                    android:textColor="?attr/colorPrimary" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/scanButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="64dp"
+                    android:layout_marginTop="24dp"
+                    android:text="Сканировать QR-код"
+                    android:textSize="17sp"
+                    app:icon="@android:drawable/ic_menu_camera" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/manualButton"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Ввести адрес вручную" />
+            </LinearLayout>
+        </ScrollView>
     </LinearLayout>
 
-    <com.google.android.material.floatingactionbutton.FloatingActionButton
+    <com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
         android:id="@+id/addHost"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|end"
         android:layout_margin="24dp"
-        android:contentDescription="Добавить компьютер"
-        app:srcCompat="@android:drawable/ic_input_add" />
+        android:text="QR-код"
+        app:icon="@android:drawable/ic_menu_camera" />
 </FrameLayout>

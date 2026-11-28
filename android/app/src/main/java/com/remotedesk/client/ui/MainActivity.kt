@@ -14,7 +14,12 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import com.google.android.material.floatingactionbutton.FloatingActionButton
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.remotedesk.client.data.PairingLink
 import com.google.android.material.textfield.TextInputEditText
 import com.remotedesk.client.BuildConfig
 import com.remotedesk.client.R
@@ -27,6 +32,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var store: HostStore
     private lateinit var list: ListView
     private lateinit var empty: View
+    private lateinit var banner: TextView
     private var hosts: List<HostEntry> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,32 +43,108 @@ class MainActivity : AppCompatActivity() {
         empty = findViewById(R.id.emptyView)
         list.emptyView = empty
 
-        findViewById<FloatingActionButton>(R.id.addHost).setOnClickListener { editHost(null) }
+        banner = findViewById(R.id.tailscaleBanner)
+
+        findViewById<ExtendedFloatingActionButton>(R.id.addHost).setOnClickListener { scanQr() }
+        findViewById<MaterialButton>(R.id.scanButton).setOnClickListener { scanQr() }
+        findViewById<MaterialButton>(R.id.manualButton).setOnClickListener { editHost(null) }
+        findViewById<TextView>(R.id.hostDownload).setOnClickListener {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(HOST_URL)))
+        }
         list.setOnItemClickListener { _, _, pos, _ -> connect(hosts[pos]) }
         list.setOnItemLongClickListener { _, _, pos, _ -> hostMenu(hosts[pos]); true }
+        handlePairIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handlePairIntent(intent)
     }
 
     override fun onResume() {
         super.onResume()
         refresh()
+        updateBanner()
+    }
+
+    /** QR-код, отсканированный обычной камерой Samsung, открывает приложение по ссылке remotedesk://pair. */
+    private fun handlePairIntent(i: Intent?) {
+        val data = i?.data?.toString() ?: return
+        i.data = null
+        pair(data)
+    }
+
+    /** Сканер Google (без разрешения на камеру, интерфейс от Play Services). */
+    private fun scanQr() {
+        val options = GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+            .enableAutoZoom()
+            .build()
+        GmsBarcodeScanning.getClient(this, options).startScan()
+            .addOnSuccessListener { code -> code.rawValue?.let { pair(it) } }
+            .addOnFailureListener {
+                Toast.makeText(this, "Сканер недоступен: ${it.message}. Отсканируйте код камерой телефона.", Toast.LENGTH_LONG).show()
+            }
+    }
+
+    private fun pair(text: String) {
+        val parsed = PairingLink.parse(text)
+        if (parsed == null) {
+            Toast.makeText(this, "Это не QR-код RemoteDesk", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (parsed.addresses.isEmpty()) {
+            Toast.makeText(this, "ПК не подключён к сети. Проверьте интернет на ПК и откройте QR-код снова.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val entry = PairingLink.save(store, parsed)
+        refresh()
+        Toast.makeText(this, "${entry.name} добавлен", Toast.LENGTH_SHORT).show()
+        startActivity(Intent(this, SessionActivity::class.java).putExtra(SessionActivity.EXTRA_HOST_ID, entry.id))
+    }
+
+    /** Подсказка про доступ вне дома: показываем, только если она чем-то поможет. */
+    private fun updateBanner() {
+        val anyTs = hosts.any { h -> h.allAddresses().any { NetworkHints.isTailscale(it) } }
+        val installed = NetworkHints.isTailscaleInstalled(this)
+        val net = NetworkHints.netState(this)
+        val (text, action) = when {
+            hosts.isEmpty() -> null to null
+            anyTs && !installed -> "🌍 Чтобы подключаться вне дома, установите Tailscale и войдите в тот же аккаунт, что на ПК  ›" to
+                NetworkHints.Action.INSTALL_TAILSCALE
+            anyTs && !net.wifi && !net.vpn -> "🌍 Вы не дома: включите Tailscale, чтобы подключиться к ПК  ›" to
+                NetworkHints.Action.OPEN_TAILSCALE
+            !anyTs && !net.wifi -> "🏠 Сейчас доступно только из домашнего Wi-Fi. Для доступа отовсюду включите Tailscale на ПК (трей → «Подключить телефон»)." to null
+            else -> null to null
+        }
+        banner.visibility = if (text == null) View.GONE else View.VISIBLE
+        banner.text = text
+        banner.setOnClickListener { action?.let { NetworkHints.perform(this, it) } }
     }
 
     private fun refresh() {
         hosts = store.all()
+        findViewById<View>(R.id.addHost).visibility = if (hosts.isEmpty()) View.GONE else View.VISIBLE
         list.adapter = object : ArrayAdapter<HostEntry>(this, R.layout.item_host, hosts) {
             override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val v = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_host, parent, false)
                 val h = hosts[position]
                 v.findViewById<TextView>(R.id.hostName).text = h.name
+                val addrs = h.allAddresses()
+                val where = buildList {
+                    if (addrs.any { !NetworkHints.isTailscale(it) }) add("дома")
+                    if (addrs.any { NetworkHints.isTailscale(it) }) add("вне дома")
+                }.joinToString(" и ")
                 v.findViewById<TextView>(R.id.hostAddress).text =
-                    "${h.address}:${h.port}" + if (h.pinSha256 == null) " · не подтверждён" else " · 🔒"
+                    (if (where.isNotEmpty()) "Доступен $where" else h.address) +
+                        if (h.pinSha256 == null) " · не подтверждён" else " · 🔒"
                 return v
             }
         }
     }
 
     private fun connect(h: HostEntry) {
-        if (h.encryptedPassword != null && SecretBox.decrypt(h.encryptedPassword) != null) {
+        if (h.isPaired || (h.encryptedPassword != null && SecretBox.decrypt(h.encryptedPassword) != null)) {
             startActivity(Intent(this, SessionActivity::class.java).putExtra(SessionActivity.EXTRA_HOST_ID, h.id))
             return
         }
@@ -185,14 +267,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 1, 0, "Как настроить ПК")
-        menu.add(0, 2, 1, "О приложении")
+        menu.add(0, 3, 0, "Добавить вручную")
+        menu.add(0, 1, 1, "Как настроить ПК")
+        menu.add(0, 2, 2, "О приложении")
         return true
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
             1 -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SETUP_URL)))
+            3 -> editHost(null)
             2 -> AlertDialog.Builder(this)
                 .setTitle("RemoteDesk ${BuildConfig.VERSION_NAME}")
                 .setMessage(
@@ -213,5 +297,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val SETUP_URL = "https://github.com/isarnavskiy/Remote_desktop/blob/main/docs/SETUP.md"
+        private const val HOST_URL = "https://github.com/isarnavskiy/Remote_desktop/releases/latest"
     }
 }

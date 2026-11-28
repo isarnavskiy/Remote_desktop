@@ -11,6 +11,7 @@ public interface IHostUi
     void SessionStarted(string clientName, string remote);
     void SessionEnded();
     void SetClipboard(string text);
+    void DevicePaired(string name);
 }
 
 /// <summary>
@@ -24,6 +25,10 @@ public sealed class TrayUi : ApplicationContext, IHostUi
     private readonly System.Windows.Forms.Timer _clipboardTimer;
     private readonly string _fingerprint;
     private readonly int _port;
+    private readonly HostConfig _cfg;
+    private readonly byte[] _certHash;
+    private readonly ToolStripMenuItem _devicesItem;
+    private PairForm? _pairForm;
     private readonly ToolStripMenuItem _statusItem;
     private readonly ToolStripMenuItem _disconnectItem;
     private uint _clipboardSeq;
@@ -32,11 +37,16 @@ public sealed class TrayUi : ApplicationContext, IHostUi
 
     public event Action<string>? LocalClipboardChanged;
     public event Action? DisconnectRequested;
+    public event Action<string>? DevicePairedEvent;
 
-    public TrayUi(string fingerprint, int port)
+    public TrayUi(HostConfig cfg, byte[] certHash)
     {
-        _fingerprint = fingerprint;
-        _port = port;
+        _cfg = cfg;
+        _certHash = certHash;
+        _fingerprint = Net.CertificateManager.FormatFingerprint(certHash);
+        _port = cfg.Port;
+        var fingerprint = _fingerprint;
+        var port = _port;
         _ui = new WindowsFormsSynchronizationContext();
         SynchronizationContext.SetSynchronizationContext(_ui);
 
@@ -50,6 +60,13 @@ public sealed class TrayUi : ApplicationContext, IHostUi
         menu.Items.Add(new ToolStripMenuItem("RemoteDesk Host") { Enabled = false, Font = new Font(menu.Font, FontStyle.Bold) });
         menu.Items.Add(_statusItem);
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(new ToolStripMenuItem("📱 Подключить телефон…", null, (_, _) => ShowPairing())
+        {
+            Font = new Font(menu.Font, FontStyle.Bold),
+        });
+        _devicesItem = new ToolStripMenuItem("Привязанные телефоны");
+        menu.Items.Add(_devicesItem);
+        menu.Opening += (_, _) => RebuildDevicesMenu();
         menu.Items.Add(new ToolStripMenuItem($"Отпечаток: {fingerprint}", null, (_, _) => ShowFingerprint()));
         menu.Items.Add(new ToolStripMenuItem("Адреса этого ПК…", null, (_, _) => ShowAddresses()));
         menu.Items.Add(_disconnectItem);
@@ -64,7 +81,7 @@ public sealed class TrayUi : ApplicationContext, IHostUi
             Visible = true,
             ContextMenuStrip = menu,
         };
-        _icon.DoubleClick += (_, _) => ShowFingerprint();
+        _icon.DoubleClick += (_, _) => ShowPairing();
 
         _clipboardSeq = GetClipboardSequenceNumber();
         _clipboardTimer = new System.Windows.Forms.Timer { Interval = 400 };
@@ -114,6 +131,51 @@ public sealed class TrayUi : ApplicationContext, IHostUi
         }
         _clipboardSeq = GetClipboardSequenceNumber();
     }, null);
+
+    public void DevicePaired(string name) => _ui.Post(_ =>
+    {
+        DevicePairedEvent?.Invoke(name);
+        _icon.ShowBalloonTip(5000, "RemoteDesk", $"Телефон «{name}» привязан", ToolTipIcon.Info);
+    }, null);
+
+    public void ShowPairing()
+    {
+        if (_pairForm is { IsDisposed: false })
+        {
+            _pairForm.Activate();
+            return;
+        }
+        _pairForm = new PairForm(_cfg, _certHash, this);
+        _pairForm.Show();
+        _pairForm.Activate();
+    }
+
+    private void RebuildDevicesMenu()
+    {
+        _devicesItem.DropDownItems.Clear();
+        List<PairedDevice> devices;
+        lock (_cfg.Sync) devices = _cfg.Devices.Where(d => !d.Pending).ToList();
+        if (devices.Count == 0)
+        {
+            _devicesItem.DropDownItems.Add(new ToolStripMenuItem("нет") { Enabled = false });
+            return;
+        }
+        foreach (var d in devices)
+        {
+            var seen = d.LastSeenUtc?.ToLocalTime().ToString("dd.MM HH:mm") ?? "—";
+            var item = new ToolStripMenuItem($"{d.Name}   (был {seen})");
+            item.DropDownItems.Add(new ToolStripMenuItem("Отвязать", null, (_, _) =>
+            {
+                if (MessageBox.Show($"Отвязать «{d.Name}»? Этот телефон больше не сможет подключиться без нового QR-кода.",
+                        "RemoteDesk", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                {
+                    _cfg.RemoveDevice(d.Id);
+                    DisconnectRequested?.Invoke();
+                }
+            }));
+            _devicesItem.DropDownItems.Add(item);
+        }
+    }
 
     private void PollClipboard()
     {
@@ -175,21 +237,4 @@ public sealed class TrayUi : ApplicationContext, IHostUi
 
     [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
-}
-
-public static class NetworkInfo
-{
-    public static IEnumerable<(string Address, string Interface)> LocalAddresses()
-    {
-        foreach (var ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
-        {
-            if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
-            if (ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback) continue;
-            foreach (var ua in ni.GetIPProperties().UnicastAddresses)
-            {
-                if (ua.Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork) continue;
-                yield return (ua.Address.ToString(), ni.Name);
-            }
-        }
-    }
 }

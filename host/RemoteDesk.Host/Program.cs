@@ -11,8 +11,8 @@ internal static class Program
         RemoteDesk Host — сервер удалённого рабочего стола для Android-клиента.
 
         Команды:
-          RemoteDeskHost.exe                 запуск (значок в трее); при первом запуске — настройка
-          RemoteDeskHost.exe setup           задать пароль, создать сертификат, показать отпечаток
+          RemoteDeskHost.exe                 запуск (значок в трее); при первом запуске — окно с QR-кодом
+          RemoteDeskHost.exe setup           задать пароль для ручного подключения (без QR)
           RemoteDeskHost.exe install         автозапуск с правами администратора + правило брандмауэра
           RemoteDeskHost.exe firewall        только открыть порт в брандмауэре (локальная сеть + Tailscale)
           RemoteDeskHost.exe uninstall       убрать автозапуск и правило брандмауэра
@@ -84,61 +84,77 @@ internal static class Program
         }
     }
 
+    private const string MutexName = @"Local\RemoteDeskHost";
+
     private static int Run(bool withConsole)
     {
-        using var mutex = new Mutex(true, @"Local\RemoteDeskHost", out bool first);
-        if (!first)
+        // Ждём несколько секунд: при перезапуске через задачу старый экземпляр ещё закрывается.
+        using var mutex = new Mutex(false, MutexName);
+        bool owned;
+        try { owned = mutex.WaitOne(TimeSpan.FromSeconds(8)); }
+        catch (AbandonedMutexException) { owned = true; }
+        if (!owned)
         {
             if (withConsole) { ConsoleUi.Open(); Console.WriteLine("Хост уже запущен."); ConsoleUi.Pause(); }
             return 0;
         }
 
-        if (withConsole)
+        try
         {
-            ConsoleUi.Open();
-            Log.ConsoleEnabled = true;
-        }
-
-        var cfg = HostConfig.Load();
-        if (!cfg.IsConfigured)
-        {
-            if (!withConsole) ConsoleUi.Open();
-            Setup(force: false);
-            cfg = HostConfig.Load();
-            if (!cfg.IsConfigured) return 1;
-            if (!withConsole) ConsoleUi.Close();
-        }
-
-        EnsureFirewall(cfg);
-
-        using var cert = CertificateManager.LoadOrCreate();
-        var fingerprint = CertificateManager.FormatFingerprint(CertificateManager.Sha256(cert));
-        Log.Info($"RemoteDesk Host запущен. Порт {cfg.Port}, отпечаток {fingerprint}");
-
-        using var cts = new CancellationTokenSource();
-        var ui = new TrayUi(fingerprint, cfg.Port);
-        var server = new RemoteServer(cfg, cert, ui);
-        ui.DisconnectRequested += server.DisconnectActive;
-
-        var serverTask = Task.Run(() => server.RunAsync(cts.Token));
-        serverTask.ContinueWith(t =>
-        {
-            if (t.IsFaulted)
+            if (withConsole)
             {
-                var ex = t.Exception!.GetBaseException();
-                Log.Error("Сервер остановился", ex);
-                MessageBox.Show(
-                    $"Не удалось запустить сервер на порту {cfg.Port}:\n{ex.Message}\n\nВозможно, хост уже запущен или порт занят.",
-                    "RemoteDesk Host", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                ui.ExitThread();
+                ConsoleUi.Open();
+                Log.ConsoleEnabled = true;
             }
-        }, TaskScheduler.Default);
 
-        Application.Run(ui);
-        cts.Cancel();
-        try { serverTask.Wait(2000); } catch { }
-        Log.Info("RemoteDesk Host остановлен");
-        return 0;
+            var cfg = HostConfig.Load();
+            cfg.Save(); // создаёт config.json при первом запуске
+
+            using var cert = CertificateManager.LoadOrCreate();
+            var certHash = CertificateManager.Sha256(cert);
+            Log.Info($"RemoteDesk Host запущен. Порт {cfg.Port}, отпечаток {CertificateManager.FormatFingerprint(certHash)}, " +
+                     $"администратор: {Installer.IsElevated()}");
+
+            using var cts = new CancellationTokenSource();
+            var ui = new TrayUi(cfg, certHash);
+            var server = new RemoteServer(cfg, cert, ui);
+            ui.DisconnectRequested += server.DisconnectActive;
+
+            var serverTask = Task.Run(() => server.RunAsync(cts.Token));
+            serverTask.ContinueWith(t =>
+            {
+                if (t.IsFaulted)
+                {
+                    var ex = t.Exception!.GetBaseException();
+                    Log.Error("Сервер остановился", ex);
+                    MessageBox.Show(
+                        $"Не удалось запустить сервер на порту {cfg.Port}:\n{ex.Message}\n\nВозможно, хост уже запущен или порт занят.",
+                        "RemoteDesk Host", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    ui.ExitThread();
+                }
+            }, TaskScheduler.Default);
+
+            // Первый запуск (ни одного телефона) — сразу мастер с QR-кодом. Иначе — только проверка брандмауэра.
+            if (!cfg.HasPairedDevices && !cfg.HasPassword) ui.ShowPairing();
+            else EnsureFirewall(cfg);
+
+            Application.Run(ui);
+            cts.Cancel();
+            try { serverTask.Wait(2000); } catch { }
+            Log.Info("RemoteDesk Host остановлен");
+            return 0;
+        }
+        finally
+        {
+            try { mutex.ReleaseMutex(); } catch { }
+        }
+    }
+
+    /// <summary>Перезапуск через задачу Планировщика (с правами администратора, без окна UAC).</summary>
+    public static void RestartViaTask()
+    {
+        Installer.StartTask(); // новый экземпляр подождёт, пока этот освободит мьютекс
+        Application.Exit();
     }
 
     /// <summary>
@@ -165,7 +181,7 @@ internal static class Program
         var cfg = HostConfig.Load();
         Console.WriteLine("=== Настройка RemoteDesk Host ===");
         Console.WriteLine();
-        if (cfg.IsConfigured && !force) return;
+        if (cfg.HasPassword && !force) return;
 
         Console.WriteLine("Придумайте пароль для подключения с телефона (минимум 8 символов).");
         Console.WriteLine("Совет: длинная фраза надёжнее короткого сложного пароля.");
@@ -199,8 +215,7 @@ internal static class Program
         foreach (var (addr, iface) in NetworkInfo.LocalAddresses())
             Console.WriteLine($"    {addr}   ({iface})");
         Console.WriteLine();
-        Console.WriteLine("Дальше: запустите «RemoteDeskHost.exe install» от имени администратора,");
-        Console.WriteLine("чтобы хост стартовал при входе в Windows и мог управлять окнами администратора.");
+        Console.WriteLine("Проще подключать телефон по QR-коду: значок RemoteDesk в трее → «Подключить телефон».");
     }
 }
 

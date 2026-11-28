@@ -23,9 +23,11 @@ import javax.net.ssl.SSLSocket
  * сеть трогать нельзя, а ввод не должен ждать, пока уходит видеокадр.
  */
 class Connection(
-    private val address: String,
+    private val addresses: List<String>,
     private val port: Int,
     private val password: String,
+    private val deviceId: String?,
+    private val deviceKey: ByteArray?,
     private val pinnedSha256Hex: String?,
     private val quality: Quality,
     private val listener: Listener,
@@ -33,7 +35,8 @@ class Connection(
     interface Listener {
         /** Первое подключение: показать отпечаток и спросить. Вызывается из сетевого потока, блокирует его. */
         fun onTrustRequired(fingerprint: String, sha256Hex: String): Boolean
-        fun onConnected(hostName: String)
+        /** addresses — актуальные адреса ПК по его собственным данным (для обновления списка). */
+        fun onConnected(hostName: String, viaAddress: String, addresses: List<String>)
         fun onVideoConfig(width: Int, height: Int, sps: ByteArray, pps: ByteArray)
         fun onVideoFrame(data: ByteArray, offset: Int, length: Int, keyFrame: Boolean, ptsUs: Long)
         fun onMonitors(current: Int, monitors: List<MonitorItem>)
@@ -49,6 +52,8 @@ class Connection(
 
     private val sendQueue = LinkedBlockingQueue<ByteArray>()
     @Volatile private var socket: SSLSocket? = null
+    @Volatile var usedAddress: String? = null
+        private set
     @Volatile private var closed = false
     @Volatile var bytesReceived = 0L
         private set
@@ -119,10 +124,8 @@ class Connection(
             val ctx = SSLContext.getInstance("TLS")
             ctx.init(null, arrayOf(trust), SecureRandom())
 
-            val raw = Socket()
-            raw.tcpNoDelay = true
-            raw.receiveBufferSize = 1 shl 20
-            raw.connect(InetSocketAddress(address, port), 8000)
+            val (raw, address) = connectFirst()
+            usedAddress = address
             tcpConnected = true
             val ssl = ctx.socketFactory.createSocket(raw, address, port, true) as SSLSocket
             socket = ssl
@@ -136,7 +139,8 @@ class Connection(
             // 1. Приветствие
             val hello = qualityJson(quality)
                 .put("proto", Msg.PROTOCOL_VERSION)
-                .put("client", "${Build.MANUFACTURER} ${Build.MODEL}")
+                .put("client", deviceName())
+            if (deviceId != null) hello.put("deviceId", deviceId)
             writeFrame(output, frame(Msg.CLIENT_HELLO, hello.toString().toByteArray()))
             output.flush()
 
@@ -156,10 +160,19 @@ class Connection(
                 return
             }
 
-            // 4. Доказательство знания пароля
-            val salt = Base64.decode(ch.getString("salt"), Base64.DEFAULT)
+            // 4. Доказательство знания ключа устройства (QR) или пароля
             val nonce = Base64.decode(ch.getString("nonce"), Base64.DEFAULT)
-            val key = Crypto.pbkdf2(password, salt, ch.getInt("iterations"))
+            val key = if (ch.optString("mode") == "device") {
+                deviceKey ?: throw IOException("Нет ключа устройства")
+            } else {
+                if (password.isEmpty()) {
+                    closed = true
+                    ssl.close()
+                    listener.onDisconnected("ПК просит пароль, а он не задан. Подключите телефон заново по QR-коду.", true)
+                    return
+                }
+                Crypto.pbkdf2(password, Base64.decode(ch.getString("salt"), Base64.DEFAULT), ch.getInt("iterations"))
+            }
             writeFrame(output, frame(Msg.CLIENT_AUTH, Crypto.authProof(key, nonce, certHash)))
             output.flush()
 
@@ -168,7 +181,9 @@ class Connection(
             val result = JSONObject(String(rPayload))
             if (!result.optBoolean("ok")) { failFromResult(rPayload); return }
 
-            listener.onConnected(result.optString("host", address))
+            val serverAddrs = result.optJSONArray("addresses")
+                ?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+            listener.onConnected(result.optString("host", address), address, serverAddrs)
             Thread({ runWriter(output) }, "rd-net-write").start()
 
             // 5. Поток сообщений
@@ -279,11 +294,54 @@ class Connection(
 
     private fun writeFrame(output: DataOutputStream, data: ByteArray) = output.write(data)
 
-    private fun unreachableReason(e: Exception): String = when (e) {
-        is java.net.SocketTimeoutException -> "ПК $address:$port не отвечает"
-        is java.net.ConnectException -> "ПК $address отклонил подключение к порту $port (хост не запущен?)"
-        is java.net.UnknownHostException -> "Адрес $address не найден"
-        else -> "Нет связи с $address:$port (${e.message ?: e.javaClass.simpleName})"
+    private fun unreachableReason(e: Exception): String {
+        val list = addresses.joinToString(", ")
+        return when (e) {
+            is java.net.SocketTimeoutException -> "ПК не отвечает ($list)"
+            is java.net.ConnectException -> "ПК отклонил подключение к порту $port: хост не запущен? ($list)"
+            is java.net.UnknownHostException -> "Адрес не найден: ${e.message}"
+            else -> "Нет связи с ПК ($list): ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    /**
+     * Пробуем все адреса ПК одновременно (домашний — сразу, остальные с небольшой задержкой),
+     * побеждает первый ответивший. Дома это LAN, вне дома — Tailscale, без переключений вручную.
+     */
+    private fun connectFirst(): Pair<Socket, String> {
+        if (addresses.isEmpty()) throw java.net.UnknownHostException("адрес ПК не задан")
+        val won = java.util.concurrent.atomic.AtomicBoolean(false)
+        val results = java.util.concurrent.LinkedBlockingQueue<Any>()
+        addresses.forEachIndexed { i, addr ->
+            Thread({
+                try {
+                    if (i > 0) Thread.sleep(250L * i)
+                    if (won.get()) { results.offer(IOException("skip")); return@Thread }
+                    val s = Socket()
+                    s.tcpNoDelay = true
+                    s.receiveBufferSize = 1 shl 20
+                    s.connect(InetSocketAddress(addr, port), 8000)
+                    if (won.compareAndSet(false, true)) results.offer(s to addr) else s.close()
+                } catch (e: Exception) {
+                    results.offer(e)
+                }
+            }, "rd-connect-$i").start()
+        }
+        var lastError: Exception? = null
+        for (attempt in addresses.indices) {
+            val r = results.poll(12, TimeUnit.SECONDS) ?: break
+            if (r is Pair<*, *>) {
+                @Suppress("UNCHECKED_CAST")
+                return r as Pair<Socket, String>
+            }
+            if (r is Exception && r.message != "skip") lastError = r
+        }
+        throw lastError ?: java.net.SocketTimeoutException()
+    }
+
+    private fun deviceName(): String {
+        val m = Build.MODEL
+        return if (m.startsWith(Build.MANUFACTURER, ignoreCase = true)) m else "${Build.MANUFACTURER} $m"
     }
 
     private fun humanize(e: Exception): String = when (e) {

@@ -36,20 +36,28 @@
 - **привязка к каналу:** в `proof` входит отпечаток сертификата, который видел клиент. Если посредник подставит свой сертификат, `proof` не сойдётся у настоящего хоста, и переслать его не получится;
 - ошибки: задержка 1 с, после 5 подряд блокировка на 30 с, 1, 2, 4… мин (до ~1 ч).
 
+### Два способа входа
+
+- **Ключ устройства (по умолчанию).** QR-код на ПК содержит `deviceId` и случайный 256-битный ключ этого телефона. В ClientHello телефон присылает `deviceId`, хост отвечает `mode:"device"`, и `key` = ключ устройства (PBKDF2 не нужен). Каждый телефон можно отвязать отдельно. Ключ из QR, по которому так и не подключились, аннулируется при закрытии окна.
+- **Пароль (ручной режим).** `mode:"password"`, `key = PBKDF2(пароль, salt, iterations)`.
+
+Ссылка в QR: `remotedesk://pair?d=<base64url(JSON)>`, JSON: `{"v":1,"n":"ИМЯ-ПК","p":47800,"a":["192.168.1.10","100.101.102.103"],"f":"<base64url sha256 сертификата>","i":"<deviceId>","k":"<base64url ключа>"}`.
+
 ### 0x01 ClientHello (JSON)
 ```json
-{"proto":1, "client":"samsung SM-S9xx", "maxWidth":1920, "fps":60, "bitrateKbps":10000}
+{"proto":1, "client":"Galaxy S26", "maxWidth":1920, "fps":60, "bitrateKbps":10000, "deviceId":"9f2c…"}
 ```
 
 ### 0x02 ServerChallenge (JSON)
 ```json
-{"proto":1, "host":"DESKTOP-ABC", "salt":"base64", "iterations":210000, "nonce":"base64"}
+{"proto":1, "host":"DESKTOP-ABC", "mode":"password", "salt":"base64", "iterations":210000, "nonce":"base64"}
 ```
 
 ### 0x04 AuthResult (JSON)
 ```json
-{"ok":false, "error":"Неверный пароль", "retryAfterSec":0, "host":"DESKTOP-ABC"}
+{"ok":true, "host":"DESKTOP-ABC", "addresses":["192.168.1.10","100.101.102.103"]}
 ```
+`addresses` — актуальные адреса ПК (LAN по приоритету, затем Tailscale). Клиент обновляет свой список, поэтому смена IP по DHCP или появление Tailscale ничего не ломают. Клиент подключается ко всем адресам параллельно (следующий через 250 мс) и берёт первый ответивший.
 
 ## Хост → клиент
 

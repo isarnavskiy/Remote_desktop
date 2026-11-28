@@ -44,7 +44,65 @@ public sealed class HostConfig
     /// <summary>Показывать уведомление Windows при подключении.</summary>
     public bool NotifyOnConnect { get; set; } = true;
 
-    public bool IsConfigured => !string.IsNullOrEmpty(PasswordSalt) && !string.IsNullOrEmpty(PasswordKey);
+    /// <summary>Телефоны, привязанные по QR-коду. У каждого свой случайный ключ — пароль им не нужен.</summary>
+    public List<PairedDevice> Devices { get; set; } = new();
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public object Sync { get; } = new();
+
+    public bool HasPassword => !string.IsNullOrEmpty(PasswordSalt) && !string.IsNullOrEmpty(PasswordKey);
+
+    public bool HasPairedDevices
+    {
+        get { lock (Sync) return Devices.Any(d => !d.Pending); }
+    }
+
+    /// <summary>Новое устройство «в ожидании»: его ключ показывается в QR-коде, пока открыто окно привязки.</summary>
+    public PairedDevice CreatePendingDevice()
+    {
+        var d = new PairedDevice
+        {
+            Id = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant(),
+            Key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
+            Name = "Новое устройство",
+            Pending = true,
+            CreatedUtc = DateTime.UtcNow,
+        };
+        lock (Sync)
+        {
+            Devices.RemoveAll(x => x.Pending && DateTime.UtcNow - x.CreatedUtc > TimeSpan.FromHours(1));
+            Devices.Add(d);
+            Save();
+        }
+        return d;
+    }
+
+    public PairedDevice? FindDevice(string id)
+    {
+        lock (Sync) return Devices.FirstOrDefault(d => d.Id == id);
+    }
+
+    public void RemoveDevice(string id)
+    {
+        lock (Sync)
+        {
+            Devices.RemoveAll(d => d.Id == id);
+            Save();
+        }
+    }
+
+    public void MarkDeviceSeen(string id, string name)
+    {
+        lock (Sync)
+        {
+            var d = Devices.FirstOrDefault(x => x.Id == id);
+            if (d == null) return;
+            d.Pending = false;
+            d.Name = name;
+            d.LastSeenUtc = DateTime.UtcNow;
+            Save();
+        }
+    }
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -64,8 +122,15 @@ public sealed class HostConfig
 
     public void Save()
     {
+        lock (Sync) SaveUnlocked();
+    }
+
+    private void SaveUnlocked()
+    {
         Directory.CreateDirectory(Paths.DataDir);
-        File.WriteAllText(Paths.ConfigFile, JsonSerializer.Serialize(this, JsonOptions), Encoding.UTF8);
+        var tmp = Paths.ConfigFile + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOptions), Encoding.UTF8);
+        File.Move(tmp, Paths.ConfigFile, overwrite: true);
     }
 
     public void SetPassword(string password)
@@ -76,4 +141,14 @@ public sealed class HostConfig
         PasswordSalt = Convert.ToBase64String(salt);
         PasswordKey = Convert.ToBase64String(key);
     }
+}
+
+public sealed class PairedDevice
+{
+    public string Id { get; set; } = "";
+    public string Key { get; set; } = "";
+    public string Name { get; set; } = "";
+    public bool Pending { get; set; }
+    public DateTime CreatedUtc { get; set; }
+    public DateTime? LastSeenUtc { get; set; }
 }

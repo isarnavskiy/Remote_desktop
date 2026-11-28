@@ -88,6 +88,8 @@ public sealed class ClientHello
     public int MaxWidth { get; set; } = 1920;
     public int Fps { get; set; } = 60;
     public int BitrateKbps { get; set; } = 10_000;
+    /// <summary>Id устройства, привязанного по QR. null — вход по паролю.</summary>
+    public string? DeviceId { get; set; }
 }
 
 public sealed class QualityRequest
@@ -104,6 +106,8 @@ public sealed class ServerChallenge
     public string Salt { get; set; } = "";
     public int Iterations { get; set; }
     public string Nonce { get; set; } = "";
+    /// <summary>"device" — ключ устройства из QR; "password" — PBKDF2 от пароля (salt/iterations).</summary>
+    public string Mode { get; set; } = "password";
 }
 
 public sealed class AuthResultDto
@@ -112,6 +116,8 @@ public sealed class AuthResultDto
     public string? Error { get; set; }
     public int RetryAfterSec { get; set; }
     public string? Host { get; set; }
+    /// <summary>Актуальные адреса ПК (LAN + Tailscale): телефон обновляет свой список.</summary>
+    public List<string>? Addresses { get; set; }
 }
 
 public sealed class MonitorDto

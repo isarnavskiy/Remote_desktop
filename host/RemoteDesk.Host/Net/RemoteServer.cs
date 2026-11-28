@@ -156,6 +156,23 @@ public sealed class RemoteServer
             return null;
         }
 
+        PairedDevice? device = null;
+        if (!string.IsNullOrEmpty(hello.DeviceId))
+        {
+            device = _cfg.FindDevice(hello.DeviceId);
+            if (device == null)
+            {
+                _throttle.Fail();
+                await SendResult(ssl, false, "Этот телефон больше не привязан к ПК. Отсканируйте QR-код заново (значок RemoteDesk в трее → «Подключить телефон»).", 0, ct);
+                return null;
+            }
+        }
+        else if (!_cfg.HasPassword)
+        {
+            await SendResult(ssl, false, "Вход по паролю выключен. Подключите телефон по QR-коду: значок RemoteDesk в трее → «Подключить телефон».", 0, ct);
+            return null;
+        }
+
         var wait = _throttle.RetryAfter();
         if (wait > TimeSpan.Zero)
         {
@@ -166,8 +183,9 @@ public sealed class RemoteServer
         var nonce = RandomNumberGenerator.GetBytes(32);
         var challenge = new ServerChallenge
         {
-            Salt = _cfg.PasswordSalt!,
-            Iterations = _cfg.Iterations,
+            Mode = device != null ? "device" : "password",
+            Salt = device != null ? "" : _cfg.PasswordSalt!,
+            Iterations = device != null ? 0 : _cfg.Iterations,
             Nonce = Convert.ToBase64String(nonce),
         };
         await WriteAsync(ssl, Wire.EncodeJson(MsgType.ServerChallenge, challenge), ct);
@@ -175,7 +193,8 @@ public sealed class RemoteServer
         var authMsg = await Wire.ReadAsync(ssl, 256, ct);
         if (authMsg.Type != MsgType.ClientAuth) throw new InvalidDataException("Ожидался ClientAuth");
 
-        var expected = AuthProof.Compute(Convert.FromBase64String(_cfg.PasswordKey!), nonce, _certHash);
+        var key = Convert.FromBase64String(device != null ? device.Key : _cfg.PasswordKey!);
+        var expected = AuthProof.Compute(key, nonce, _certHash);
         if (!CryptographicOperations.FixedTimeEquals(expected, authMsg.Payload))
         {
             _throttle.Fail();
@@ -187,6 +206,12 @@ public sealed class RemoteServer
         }
 
         _throttle.Success();
+        if (device != null)
+        {
+            bool firstTime = device.Pending;
+            _cfg.MarkDeviceSeen(device.Id, hello.Client);
+            if (firstTime) _ui.DevicePaired(hello.Client);
+        }
         await SendResult(ssl, true, null, 0, ct);
         Log.Info($"Вход выполнен: {hello.Client} с {remote}");
         return new Session(ssl, _cfg, _ui, hello, remote);
@@ -199,6 +224,7 @@ public sealed class RemoteServer
             Error = error,
             RetryAfterSec = retryAfter,
             Host = Environment.MachineName,
+            Addresses = ok ? NetworkInfo.ConnectableAddresses() : null,
         }), ct);
 
     private static async Task WriteAsync(Stream s, byte[] data, CancellationToken ct)

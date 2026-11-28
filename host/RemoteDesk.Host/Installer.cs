@@ -23,16 +23,9 @@ internal static class Installer
     public static int Install(string[] args)
     {
         if (!IsAdmin()) return RelaunchElevated(args);
-        ConsoleUi.Open();
-
+        bool quiet = args.Any(a => a.Equals("--quiet", StringComparison.OrdinalIgnoreCase));
+        if (!quiet) ConsoleUi.Open();
         var cfg = HostConfig.Load();
-        if (!cfg.IsConfigured)
-        {
-            Console.WriteLine("Сначала выполните «RemoteDeskHost.exe setup» БЕЗ прав администратора");
-            Console.WriteLine("(настройки хранятся в профиле пользователя, под которым будет работать хост).");
-            ConsoleUi.Pause();
-            return 1;
-        }
 
         var exe = Environment.ProcessPath!;
         var user = WindowsIdentity.GetCurrent().Name;
@@ -79,11 +72,13 @@ internal static class Installer
         Console.WriteLine("Создаю задачу автозапуска…");
         int rc = RunTool("schtasks.exe", "/Create", "/TN", TaskName, "/XML", xmlPath, "/F");
         File.Delete(xmlPath);
-        if (rc != 0) { Console.WriteLine("Не удалось создать задачу."); ConsoleUi.Pause(); return rc; }
+        if (rc != 0) { Console.WriteLine("Не удалось создать задачу."); if (!quiet) ConsoleUi.Pause(); return rc; }
 
         Console.WriteLine("Добавляю правило брандмауэра (только локальная сеть и Tailscale)…");
         if (!AddFirewallRule(cfg.Port, exe))
             Console.WriteLine("Правило брандмауэра не добавилось, добавьте вручную (см. docs/SETUP.md).");
+
+        if (quiet) return 0; // мастер сам перезапустит хост через задачу
 
         Console.WriteLine("Запускаю хост…");
         RunTool("schtasks.exe", "/Run", "/TN", TaskName);
@@ -113,6 +108,16 @@ internal static class Installer
     }
 
     /// <summary>Есть ли наше разрешающее правило (проверка работает без прав администратора).</summary>
+    public static bool HasAutostart()
+    {
+        try { return RunTool("schtasks.exe", quietOnError: true, "/Query", "/TN", TaskName) == 0; }
+        catch { return false; }
+    }
+
+    public static void StartTask() => RunTool("schtasks.exe", quietOnError: true, "/Run", "/TN", TaskName);
+
+    public static bool IsElevated() => IsAdmin();
+
     public static bool HasFirewallRule()
     {
         try

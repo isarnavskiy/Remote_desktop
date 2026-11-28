@@ -26,12 +26,24 @@ data class HostEntry(
     val encryptedPassword: String? = null,
     val trackpadMode: Boolean = true,
     val quality: Int = 1,
+    /** Дополнительные адреса ПК (например LAN + Tailscale). Приложение пробует все сразу. */
+    val extraAddresses: List<String> = emptyList(),
+    /** Привязка по QR: id устройства и его ключ (зашифрован Keystore). */
+    val deviceId: String? = null,
+    val encryptedDeviceKey: String? = null,
 ) {
+    fun allAddresses(): List<String> = (listOf(address) + extraAddresses).filter { it.isNotBlank() }.distinct()
+
+    val isPaired: Boolean get() = deviceId != null && encryptedDeviceKey != null
+
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("name", name).put("address", address).put("port", port)
         .put("mac", mac).put("pin", pinSha256 ?: JSONObject.NULL)
         .put("pw", encryptedPassword ?: JSONObject.NULL)
         .put("trackpad", trackpadMode).put("quality", quality)
+        .put("extra", JSONArray(extraAddresses))
+        .put("deviceId", deviceId ?: JSONObject.NULL)
+        .put("deviceKey", encryptedDeviceKey ?: JSONObject.NULL)
 
     companion object {
         fun fromJson(o: JSONObject) = HostEntry(
@@ -44,6 +56,9 @@ data class HostEntry(
             encryptedPassword = if (o.isNull("pw")) null else o.optString("pw"),
             trackpadMode = o.optBoolean("trackpad", true),
             quality = o.optInt("quality", 1),
+            extraAddresses = o.optJSONArray("extra")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+            deviceId = if (o.isNull("deviceId")) null else o.optString("deviceId").ifEmpty { null },
+            encryptedDeviceKey = if (o.isNull("deviceKey")) null else o.optString("deviceKey").ifEmpty { null },
         )
     }
 }
@@ -58,6 +73,8 @@ class HostStore(context: Context) {
     }
 
     fun get(id: String): HostEntry? = all().firstOrNull { it.id == id }
+
+    fun findByPin(pin: String): HostEntry? = all().firstOrNull { it.pinSha256.equals(pin, ignoreCase = true) }
 
     fun save(entry: HostEntry) {
         val list = all().toMutableList()
@@ -92,10 +109,24 @@ object SecretBox {
         return gen.generateKey()
     }
 
-    fun encrypt(plain: String): String {
+    fun encrypt(plain: String): String = encryptBytes(plain.toByteArray(Charsets.UTF_8))
+
+    fun encryptBytes(plain: ByteArray): String {
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.ENCRYPT_MODE, key())
-        return Base64.encodeToString(c.iv + c.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        return Base64.encodeToString(c.iv + c.doFinal(plain), Base64.NO_WRAP)
+    }
+
+    fun decryptBytes(data: String?): ByteArray? {
+        if (data.isNullOrEmpty()) return null
+        return try {
+            val all = Base64.decode(data, Base64.NO_WRAP)
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, all, 0, 12))
+            c.doFinal(all, 12, all.size - 12)
+        } catch (e: Exception) {
+            null
+        }
     }
 
     fun decrypt(data: String?): String? {

@@ -56,6 +56,7 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
     private lateinit var keysBar: View
     private lateinit var statusText: TextView
     private lateinit var statsText: TextView
+    private lateinit var statusAction: Button
     private lateinit var modeButton: Button
 
     private val viewport = Viewport()
@@ -104,6 +105,7 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
         keysBar = findViewById(R.id.keysBar)
         statusText = findViewById(R.id.statusText)
         statsText = findViewById(R.id.statsText)
+        statusAction = findViewById(R.id.statusAction)
         modeButton = findViewById(R.id.btnMode)
         keyboardView.sink = this
 
@@ -227,10 +229,18 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
 
     private fun maybeConnect() {
         if (!started || surface == null || connection != null || fatalError) return
-        if (password.isEmpty()) { showFatal("Пароль не задан. Измените ПК в списке."); return }
+        val deviceKey = SecretBox.decryptBytes(host.encryptedDeviceKey)
+        if (deviceKey == null && password.isEmpty()) {
+            showFatal("Нет ключа и пароля для этого ПК. Отсканируйте QR-код на ПК заново.")
+            return
+        }
         showStatus("Подключение к ${host.name}…")
         val q = Quality.entries.getOrElse(host.quality) { Quality.BALANCED }
-        connection = Connection(host.address, host.port, password, host.pinSha256, q, this).also { it.start() }
+        connection = Connection(
+            host.allAddresses(), host.port, password,
+            if (deviceKey != null) host.deviceId else null, deviceKey,
+            host.pinSha256, q, this,
+        ).also { it.start() }
     }
 
     private fun disconnect() {
@@ -265,10 +275,24 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
         return ok.get()
     }
 
-    override fun onConnected(hostName: String) = runOnUiThread {
+    override fun onConnected(hostName: String, viaAddress: String, addresses: List<String>) = runOnUiThread {
         reconnectDelayMs = 1000
         hideStatus()
+        updateAddresses(addresses)
+        val via = if (NetworkHints.isTailscale(viaAddress)) "через Tailscale" else "по Wi-Fi"
+        Toast.makeText(this, "Подключено $via", Toast.LENGTH_SHORT).show()
         syncClipboardToPc(force = false)
+    }
+
+    /** ПК прислал свои текущие адреса (поменялся IP по DHCP, появился Tailscale) — запоминаем. */
+    private fun updateAddresses(fromPc: List<String>) {
+        if (fromPc.isEmpty()) return
+        val merged = if (host.isPaired) fromPc else (listOf(host.address) + fromPc).distinct()
+        val updated = host.copy(address = merged.first(), extraAddresses = merged.drop(1).take(6))
+        if (updated.allAddresses() != host.allAddresses()) {
+            host = updated
+            store.save(host)
+        }
     }
 
     override fun onVideoConfig(width: Int, height: Int, sps: ByteArray, pps: ByteArray) {
@@ -303,8 +327,18 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
         if (fatal) {
             showFatal(reason)
         } else {
-            val hint = if (unreachable) "\n\n" + NetworkHints.forUnreachable(this, host.address, host.port) else ""
-            showStatus("$reason$hint\n\nПереподключение через ${reconnectDelayMs / 1000} с…")
+            var text = reason
+            statusAction.visibility = View.GONE
+            if (unreachable) {
+                val hint = NetworkHints.forUnreachable(this, host.allAddresses(), host.port)
+                text += "\n\n" + hint.text
+                hint.action?.let { action ->
+                    statusAction.text = action.title
+                    statusAction.setOnClickListener { NetworkHints.perform(this, action) }
+                    statusAction.visibility = View.VISIBLE
+                }
+            }
+            showStatus("$text\n\nПереподключение через ${reconnectDelayMs / 1000} с…")
             ui.removeCallbacks(reconnect)
             ui.postDelayed(reconnect, reconnectDelayMs)
             reconnectDelayMs = (reconnectDelayMs * 2).coerceAtMost(8000)
@@ -318,6 +352,7 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
 
     private fun hideStatus() {
         statusText.visibility = View.GONE
+        statusAction.visibility = View.GONE
     }
 
     private fun showFatal(reason: String) {
