@@ -116,7 +116,7 @@ public sealed class AuthResultDto
     public string? Error { get; set; }
     public int RetryAfterSec { get; set; }
     public string? Host { get; set; }
-    /// <summary>Актуальные адреса ПК (LAN + Tailscale): телефон обновляет свой список.</summary>
+    /// <summary>Актуальные адреса ПК (домашняя сеть + внешний адрес/IPv6): телефон обновляет свой список.</summary>
     public List<string>? Addresses { get; set; }
 }
 

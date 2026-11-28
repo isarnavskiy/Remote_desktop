@@ -41,6 +41,12 @@ public sealed class HostConfig
 
     public bool AllowClipboard { get; set; } = true;
 
+    /// <summary>
+    /// Доступ по мобильной сети: хост сам открывает порт на роутере (UPnP) и сообщает телефону внешний адрес.
+    /// Из интернета пускаются только телефоны, привязанные по QR-коду.
+    /// </summary>
+    public bool InternetAccess { get; set; } = true;
+
     /// <summary>Показывать уведомление Windows при подключении.</summary>
     public bool NotifyOnConnect { get; set; } = true;
 

@@ -16,7 +16,12 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.content.SharedPreferences
+import android.content.res.Configuration
+import android.util.TypedValue
+import android.view.Gravity
 import android.widget.Button
+import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -52,12 +57,17 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
 
     private lateinit var video: TextureView
     private lateinit var keyboardView: KeyboardInputView
-    private lateinit var topBar: View
+    private lateinit var menuScrim: View
+    private lateinit var menuGrid: GridLayout
+    private lateinit var menuFab: View
+    private lateinit var menuSubtitle: TextView
+    private lateinit var prefs: SharedPreferences
     private lateinit var keysBar: View
     private lateinit var statusText: TextView
     private lateinit var statsText: TextView
     private lateinit var statusAction: Button
-    private lateinit var modeButton: Button
+    private var connectedVia: String? = null
+    private var showStats = false
 
     private val viewport = Viewport()
     private lateinit var touch: TouchController
@@ -101,27 +111,31 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
 
         video = findViewById(R.id.video)
         keyboardView = findViewById(R.id.keyboardSink)
-        topBar = findViewById(R.id.topBar)
+        menuScrim = findViewById(R.id.menuScrim)
+        menuGrid = findViewById(R.id.menuGrid)
+        menuFab = findViewById(R.id.menuFab)
+        menuSubtitle = findViewById(R.id.menuSubtitle)
+        prefs = getSharedPreferences("session_ui", MODE_PRIVATE)
+        showStats = prefs.getBoolean(PREF_STATS, false)
         keysBar = findViewById(R.id.keysBar)
         statusText = findViewById(R.id.statusText)
         statsText = findViewById(R.id.statsText)
         statusAction = findViewById(R.id.statusAction)
-        modeButton = findViewById(R.id.btnMode)
         keyboardView.sink = this
 
         touch = TouchController(ViewConfiguration.get(this).scaledTouchSlop, viewport, this)
         touch.trackpadMode = host.trackpadMode
-        updateModeButton()
+        applyStatsVisibility()
 
         setupImmersive()
-        setupToolbar()
+        setupMenu()
         buildKeysBar()
         setupVideo()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
-                    topBar.visibility == View.VISIBLE -> topBar.visibility = View.GONE
+                    menuScrim.visibility == View.VISIBLE -> hideMenu()
                     else -> confirmExit()
                 }
             }
@@ -279,12 +293,12 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
         reconnectDelayMs = 1000
         hideStatus()
         updateAddresses(addresses)
-        val via = if (NetworkHints.isTailscale(viaAddress)) "через Tailscale" else "по Wi-Fi"
-        Toast.makeText(this, "Подключено $via", Toast.LENGTH_SHORT).show()
+        connectedVia = viaAddress
+        Toast.makeText(this, "Подключено ${routeLabel(viaAddress)}", Toast.LENGTH_SHORT).show()
         syncClipboardToPc(force = false)
     }
 
-    /** ПК прислал свои текущие адреса (поменялся IP по DHCP, появился Tailscale) — запоминаем. */
+    /** ПК прислал свои текущие адреса (поменялся IP по DHCP или внешний адрес) — запоминаем. */
     private fun updateAddresses(fromPc: List<String>) {
         if (fromPc.isEmpty()) return
         val merged = if (host.isPaired) fromPc else (listOf(host.address) + fromPc).distinct()
@@ -323,6 +337,7 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
 
     override fun onDisconnected(reason: String, fatal: Boolean, unreachable: Boolean) = runOnUiThread {
         connection = null
+        connectedVia = null
         if (!started) return@runOnUiThread
         if (fatal) {
             showFatal(reason)
@@ -374,8 +389,10 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
             val mbit = ((bytes - lastBytes).coerceAtLeast(0) * 8) / 1_000_000.0
             lastFrames = frames
             lastBytes = bytes
-            statsText.text = if (connection == null) "" else
+            val line = if (connection == null) "" else
                 "%d к/с · %.1f Мбит/с%s".format(fps, mbit, if (rttMs >= 0) " · ${rttMs} мс" else "")
+            if (showStats) statsText.text = line
+            if (menuScrim.visibility == View.VISIBLE) updateMenuSubtitle(line)
             ui.postDelayed(this, 1000)
         }
     }
@@ -508,32 +525,202 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
         add("Ctrl+Z") { sendCombo(KeyMap.VK_LCONTROL, 0x5A) }
     }
 
-    // ---------- панель ----------
+    // ---------- меню ----------
 
-    private fun setupToolbar() {
-        findViewById<View>(R.id.menuHandle).setOnClickListener {
-            topBar.visibility = if (topBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+    private fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
+
+    private fun routeLabel(address: String?): String = when {
+        address == null -> ""
+        NetworkHints.isPrivateLan(address) -> "по Wi-Fi"
+        else -> "через интернет"
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupMenu() {
+        findViewById<TextView>(R.id.menuTitle).text = host.name
+        findViewById<View>(R.id.menuClose).setOnClickListener { hideMenu() }
+        menuScrim.setOnClickListener { hideMenu() }
+
+        // Кнопку меню можно перетащить в любое место у края экрана, чтобы она ничего не закрывала.
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var downX = 0f
+        var downY = 0f
+        var startTx = 0f
+        var startTy = 0f
+        var dragging = false
+        menuFab.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY
+                    startTx = v.translationX; startTy = v.translationY
+                    dragging = false
+                    v.alpha = 1f
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downX
+                    val dy = e.rawY - downY
+                    if (!dragging && (kotlin.math.abs(dx) > slop || kotlin.math.abs(dy) > slop)) dragging = true
+                    if (dragging) {
+                        val parent = v.parent as View
+                        v.translationX = (startTx + dx).coerceIn(0f, (parent.width - v.width).toFloat())
+                        v.translationY = (startTy + dy).coerceIn(0f, (parent.height - v.height).toFloat())
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    v.alpha = 0.75f
+                    if (dragging) snapFab(save = true)
+                    else if (e.actionMasked == MotionEvent.ACTION_UP) showMenu()
+                }
+            }
+            true
         }
-        findViewById<View>(R.id.btnKeyboard).setOnClickListener { toggleKeyboard() }
-        modeButton.setOnClickListener {
+        menuFab.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeFab() }
+        (menuFab.parent as View).addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+            if (r - l != or_ - ol || b - t != ob - ot) placeFab()
+        }
+    }
+
+    /** Ставит кнопку на сохранённое место: сторона (лево/право) и высота в долях экрана. */
+    private fun placeFab() {
+        val parent = menuFab.parent as View
+        if (parent.width == 0 || menuFab.width == 0) return
+        val margin = dp(8f)
+        val right = prefs.getBoolean(PREF_FAB_RIGHT, true)
+        val yFrac = prefs.getFloat(PREF_FAB_Y, 0.35f)
+        menuFab.translationX = if (right) parent.width - menuFab.width - margin else margin
+        menuFab.translationY = ((parent.height - menuFab.height) * yFrac).coerceAtLeast(margin)
+    }
+
+    private fun snapFab(save: Boolean) {
+        val parent = menuFab.parent as View
+        val margin = dp(8f)
+        val right = menuFab.translationX + menuFab.width / 2f > parent.width / 2f
+        val targetX = if (right) parent.width - menuFab.width - margin else margin
+        menuFab.animate().translationX(targetX).setDuration(150).start()
+        if (save) {
+            val range = (parent.height - menuFab.height).coerceAtLeast(1)
+            prefs.edit()
+                .putBoolean(PREF_FAB_RIGHT, right)
+                .putFloat(PREF_FAB_Y, (menuFab.translationY / range).coerceIn(0f, 1f))
+                .apply()
+        }
+    }
+
+    private fun showMenu() {
+        buildMenuTiles()
+        updateMenuSubtitle(null)
+        menuScrim.alpha = 0f
+        menuScrim.visibility = View.VISIBLE
+        menuScrim.animate().alpha(1f).setDuration(120).start()
+        menuFab.visibility = View.INVISIBLE
+    }
+
+    private fun hideMenu() {
+        menuScrim.visibility = View.GONE
+        menuFab.visibility = View.VISIBLE
+    }
+
+    private fun updateMenuSubtitle(stats: String?) {
+        val route = connectedVia?.let { "Подключено ${routeLabel(it)}" } ?: "Нет соединения"
+        val line = stats ?: statsText.text?.toString().orEmpty()
+        menuSubtitle.text = if (connectedVia != null && line.isNotEmpty()) "$route · $line" else route
+    }
+
+    private fun applyStatsVisibility() {
+        statsText.visibility = if (showStats) View.VISIBLE else View.GONE
+    }
+
+    private fun buildMenuTiles() {
+        menuGrid.removeAllViews()
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        menuGrid.columnCount = if (landscape) 5 else 4
+        val quality = Quality.entries.getOrElse(host.quality) { Quality.BALANCED }
+
+        fun tile(icon: String, label: String, active: Boolean = false, keepOpen: Boolean = false, action: () -> Unit) {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.menu_tile_bg)
+                isActivated = active
+                val pad = dp(6f).toInt()
+                setPadding(pad, pad, pad, pad)
+                isClickable = true
+                isFocusable = true
+                contentDescription = label
+                setOnClickListener {
+                    if (!keepOpen) hideMenu()
+                    action()
+                }
+            }
+            box.addView(TextView(this).apply {
+                text = icon
+                textSize = 22f
+                gravity = Gravity.CENTER
+                setTextColor(0xFFFFFFFF.toInt())
+            })
+            box.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                gravity = Gravity.CENTER
+                maxLines = 2
+                setTextColor(0xE6FFFFFF.toInt())
+                setPadding(0, dp(4f).toInt(), 0, 0)
+            })
+            val lp = GridLayout.LayoutParams(
+                GridLayout.spec(GridLayout.UNDEFINED),
+                GridLayout.spec(GridLayout.UNDEFINED, 1f),
+            ).apply {
+                width = 0
+                height = dp(78f).toInt()
+                val m = dp(4f).toInt()
+                setMargins(m, m, m, m)
+            }
+            menuGrid.addView(box, lp)
+        }
+
+        tile("⌨", "Клавиатура", active = keyboardVisible) { toggleKeyboard() }
+        tile(if (touch.trackpadMode) "🖱" else "👆", if (touch.trackpadMode) "Тачпад" else "Касание", keepOpen = true) {
             touch.trackpadMode = !touch.trackpadMode
             host = host.copy(trackpadMode = touch.trackpadMode)
             store.save(host)
-            updateModeButton()
-            Toast.makeText(this, if (touch.trackpadMode) "Режим тачпада" else "Режим прямого касания", Toast.LENGTH_SHORT).show()
+            buildMenuTiles()
+            Toast.makeText(
+                this,
+                if (touch.trackpadMode) "Тачпад: палец двигает курсор" else "Касание: тап = клик в точке",
+                Toast.LENGTH_SHORT,
+            ).show()
         }
-        findViewById<View>(R.id.btnMonitor).setOnClickListener { chooseMonitor() }
-        findViewById<View>(R.id.btnQuality).setOnClickListener { chooseQuality() }
-        findViewById<View>(R.id.btnZoom).setOnClickListener { touch.resetZoom() }
-        findViewById<View>(R.id.btnClipboard).setOnClickListener { syncClipboardToPc(force = true) }
-        findViewById<View>(R.id.btnTaskMgr).setOnClickListener {
-            sendCombo(KeyMap.VK_LCONTROL, KeyMap.VK_LSHIFT, KeyMap.VK_ESCAPE)
+        tile("🖥", "Монитор") { chooseMonitor() }
+        tile("⚙", quality.title) { chooseQuality() }
+        tile("🔍", "Масштаб 1:1") { touch.resetZoom() }
+        tile("📋", "Буфер → ПК") { syncClipboardToPc(force = true) }
+        tile("⊞", "Сочетания") { chooseShortcut() }
+        tile("📊", if (showStats) "Статистика: вкл" else "Статистика: выкл", active = showStats, keepOpen = true) {
+            showStats = !showStats
+            prefs.edit().putBoolean(PREF_STATS, showStats).apply()
+            applyStatsVisibility()
+            buildMenuTiles()
         }
-        findViewById<View>(R.id.btnDisconnect).setOnClickListener { confirmExit() }
+        tile("✕", "Отключиться") { confirmExit() }
     }
 
-    private fun updateModeButton() {
-        modeButton.text = if (touch.trackpadMode) "Тачпад" else "Касание"
+    private fun chooseShortcut() {
+        val items = listOf(
+            "Пуск (Win)" to intArrayOf(KeyMap.VK_LWIN),
+            "Переключить окно (Alt+Tab)" to intArrayOf(KeyMap.VK_LMENU, KeyMap.VK_TAB),
+            "Свернуть всё (Win+D)" to intArrayOf(KeyMap.VK_LWIN, 0x44),
+            "Проводник (Win+E)" to intArrayOf(KeyMap.VK_LWIN, 0x45),
+            "Закрыть окно (Alt+F4)" to intArrayOf(KeyMap.VK_LMENU, KeyMap.VK_F1 + 3),
+            "Диспетчер задач (Ctrl+Shift+Esc)" to intArrayOf(KeyMap.VK_LCONTROL, KeyMap.VK_LSHIFT, KeyMap.VK_ESCAPE),
+            "Снимок экрана (Win+Shift+S)" to intArrayOf(KeyMap.VK_LWIN, KeyMap.VK_LSHIFT, 0x53),
+            "Копировать (Ctrl+C)" to intArrayOf(KeyMap.VK_LCONTROL, 0x43),
+            "Вставить (Ctrl+V)" to intArrayOf(KeyMap.VK_LCONTROL, 0x56),
+            "Отменить (Ctrl+Z)" to intArrayOf(KeyMap.VK_LCONTROL, 0x5A),
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Сочетания клавиш")
+            .setItems(items.map { it.first }.toTypedArray()) { _, which -> sendCombo(*items[which].second) }
+            .show()
     }
 
     private fun chooseMonitor() {
@@ -596,5 +783,8 @@ class SessionActivity : AppCompatActivity(), Connection.Listener, PointerSink, K
     companion object {
         const val EXTRA_HOST_ID = "host_id"
         const val EXTRA_PASSWORD = "password"
+        private const val PREF_STATS = "show_stats"
+        private const val PREF_FAB_RIGHT = "fab_right"
+        private const val PREF_FAB_Y = "fab_y"
     }
 }

@@ -1,12 +1,13 @@
 using System.Text;
 using System.Text.Json;
 using QRCoder;
+using RemoteDesk.Host.Net;
 
 namespace RemoteDesk.Host.Ui;
 
 /// <summary>
 /// Мастер подключения телефона: QR-код (адреса ПК + отпечаток сертификата + ключ устройства),
-/// состояние домашней сети, Tailscale и автозапуска — всё в одном окне, без консоли.
+/// состояние домашней сети, доступа из интернета и автозапуска — всё в одном окне, без консоли.
 /// </summary>
 public sealed class PairForm : Form
 {
@@ -63,12 +64,13 @@ public sealed class PairForm : Form
         flow.Controls.Add(Section("Дома"));
         flow.Controls.Add(_homeStatus);
 
-        flow.Controls.Add(Section("Вне дома — Tailscale"));
+        flow.Controls.Add(Section("Вне дома — мобильная сеть"));
         flow.Controls.Add(_awayStatus);
         flow.Controls.Add(_awayButton);
         flow.Controls.Add(MakeLabel(
-            "Tailscale — бесплатная защищённая сеть между вашими устройствами. Работает через 4G/5G и любой Wi-Fi, " +
-            "порты на роутере открывать не нужно. На телефоне установите Tailscale из Google Play и войдите в тот же аккаунт.",
+            "ПК сам открывает порт на роутере (UPnP), отдельные программы и VPN не нужны. Из интернета пускаются " +
+            "только телефоны, привязанные по этому QR-коду; соединение зашифровано. Подключившись хотя бы раз, " +
+            "телефон запоминает новый внешний адрес, если он сменится.",
             9, FontStyle.Regular, Color.DimGray));
 
         flow.Controls.Add(Section("Этот компьютер"));
@@ -93,7 +95,7 @@ public sealed class PairForm : Form
 
     private void Refresh_()
     {
-        var addrs = NetworkInfo.ConnectableAddresses();
+        var addrs = NetworkInfo.ConnectableAddresses(_cfg.Port);
         var joined = string.Join(",", addrs);
         if (joined != _qrAddresses)
         {
@@ -102,28 +104,12 @@ public sealed class PairForm : Form
             _qr.Image = RenderQr(BuildPairUri(addrs));
         }
 
-        var lan = addrs.Where(a => !a.StartsWith("100.")).ToList();
+        var lan = NetworkInfo.LanAddresses();
         _homeStatus.Text = lan.Count > 0
             ? $"✓  Wi-Fi / локальная сеть: {string.Join(", ", lan)}, порт {_cfg.Port}"
             : "⚠  ПК не подключён к домашней сети";
 
-        switch (TailscaleHelper.State())
-        {
-            case TailscaleState.Connected:
-                _awayStatus.Text = $"✓  Tailscale подключён: {TailscaleHelper.Address()}";
-                _awayButton.Visible = false;
-                break;
-            case TailscaleState.NotConnected:
-                _awayStatus.Text = "⚠  Tailscale установлен, но вход не выполнен";
-                _awayButton.Text = "Войти в Tailscale";
-                _awayButton.Visible = true;
-                break;
-            default:
-                _awayStatus.Text = "○  Tailscale не установлен — подключение будет работать только дома";
-                _awayButton.Text = "Установить Tailscale";
-                _awayButton.Visible = true;
-                break;
-        }
+        UpdateAway(lan.FirstOrDefault());
 
         bool autostart = Installer.HasAutostart();
         bool firewall = Installer.HasFirewallRule();
@@ -178,18 +164,59 @@ public sealed class PairForm : Form
         _pairStatus.ForeColor = Color.SeaGreen;
     }
 
+    private void UpdateAway(string? lanIp)
+    {
+        var st = PortMapper.Current?.Status ?? new InternetStatus(InternetState.Checking, null, 0, null, null);
+        var ep = st.Endpoint(_cfg.Port);
+        var v6 = NetworkInfo.InternetAddresses(_cfg.Port).FirstOrDefault(a => a.Contains(':') && !a.Contains('.'));
+        string v6Line = v6 != null ? $"\nIPv6: {v6} (сработает, если мобильная сеть и роутер поддерживают IPv6)" : "";
+        _awayButton.Visible = true;
+        switch (st.State)
+        {
+            case InternetState.Checking:
+                _awayStatus.Text = "…  Проверяю роутер и внешний адрес";
+                _awayButton.Visible = false;
+                break;
+            case InternetState.Disabled:
+                _awayStatus.Text = "○  Доступ из интернета выключен — подключение работает только дома";
+                _awayButton.Text = "Включить доступ по мобильной сети";
+                break;
+            case InternetState.Open:
+                _awayStatus.Text = $"✓  Порт открыт на роутере{(st.Router != null ? $" ({st.Router})" : "")}. Внешний адрес: {ep}" + v6Line;
+                _awayButton.Text = "Выключить доступ из интернета";
+                break;
+            case InternetState.NoUpnp:
+                _awayStatus.Text =
+                    "⚠  Роутер не открыл порт автоматически. Включите UPnP в настройках роутера " +
+                    $"или пробросьте вручную TCP-порт {_cfg.Port} на {lanIp ?? "этот ПК"}." +
+                    (ep != null ? $"\nВнешний адрес: {ep}" : "") + v6Line;
+                _awayButton.Text = "Проверить снова";
+                break;
+            case InternetState.Cgnat:
+                _awayStatus.Text =
+                    "⚠  Провайдер выдаёт «серый» IP (CGNAT), поэтому из интернета до ПК напрямую не достучаться. " +
+                    "Варианты: попросить у провайдера «белый» IP (часто бесплатно или недорого) или подключить свой " +
+                    "сервер-ретранслятор (появится в следующей версии)." + v6Line;
+                _awayButton.Text = "Проверить снова";
+                break;
+            default:
+                _awayStatus.Text = "⚠  Не удалось проверить доступ из интернета: " + (st.Detail ?? "нет связи");
+                _awayButton.Text = "Проверить снова";
+                break;
+        }
+    }
+
     private void OnAwayButton()
     {
-        if (TailscaleHelper.State() == TailscaleState.NotInstalled)
+        var st = PortMapper.Current?.Status.State ?? InternetState.Checking;
+        if (st is InternetState.Open or InternetState.Disabled)
         {
-            TailscaleHelper.Install();
-            _awayStatus.Text = "…  Устанавливаю Tailscale. Когда появится окно входа, войдите (Google, Microsoft или Apple).";
+            _cfg.InternetAccess = st == InternetState.Disabled;
+            _cfg.Save();
         }
-        else
-        {
-            TailscaleHelper.Login();
-            _awayStatus.Text = "…  Завершите вход в открывшемся окне браузера";
-        }
+        _awayStatus.Text = "…  Проверяю роутер и внешний адрес";
+        _awayButton.Visible = false;
+        _ = PortMapper.Current?.RefreshAsync();
     }
 
     private void OnAutostart()
@@ -262,7 +289,7 @@ public sealed class ManualForm : Form
 
         var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(20) };
         Controls.Add(flow);
-        var addrs = NetworkInfo.ConnectableAddresses();
+        var addrs = NetworkInfo.ConnectableAddresses(cfg.Port);
         flow.Controls.Add(new Label
         {
             AutoSize = true,

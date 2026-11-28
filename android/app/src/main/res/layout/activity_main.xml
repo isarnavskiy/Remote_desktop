@@ -11,7 +11,7 @@
         android:orientation="vertical">
 
         <TextView
-            android:id="@+id/tailscaleBanner"
+            android:id="@+id/networkBanner"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_margin="12dp"
@@ -63,7 +63,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="20dp"
                     android:lineSpacingExtra="6dp"
-                    android:text="1.  На компьютере скачайте и запустите RemoteDesk Host.\n2.  На экране ПК появится QR-код.\n3.  Нажмите кнопку ниже и наведите камеру на код.\n\nПароль и адрес вводить не нужно. Дома приложение подключается по Wi-Fi, вне дома — через Tailscale, само."
+                    android:text="1.  На компьютере скачайте и запустите RemoteDesk Host.\n2.  На экране ПК появится QR-код.\n3.  Нажмите кнопку ниже и наведите камеру на код.\n\nПароль и адрес вводить не нужно. Дома приложение подключается по Wi-Fi, вне дома — через интернет, само."
                     android:textAppearance="?attr/textAppearanceBodyLarge" />
 
                 <TextView

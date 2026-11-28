@@ -26,7 +26,7 @@ data class HostEntry(
     val encryptedPassword: String? = null,
     val trackpadMode: Boolean = true,
     val quality: Int = 1,
-    /** Дополнительные адреса ПК (например LAN + Tailscale). Приложение пробует все сразу. */
+    /** Дополнительные адреса ПК (домашний и внешний). Приложение пробует все сразу. */
     val extraAddresses: List<String> = emptyList(),
     /** Привязка по QR: id устройства и его ключ (зашифрован Keystore). */
     val deviceId: String? = null,
@@ -144,7 +144,7 @@ object SecretBox {
 
 /**
  * Wake-on-LAN: «магический пакет» (6×FF + 16×MAC) широковещательно по UDP.
- * Работает только из той же локальной сети, что и ПК: через интернет/Tailscale
+ * Работает только из той же локальной сети, что и ПК: через интернет
  * выключенный ПК недоступен (нужен роутер или другое устройство дома, см. docs/SETUP.md).
  */
 object WakeOnLan {

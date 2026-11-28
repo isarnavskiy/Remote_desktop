@@ -217,10 +217,20 @@ public sealed class TrayUi : ApplicationContext, IHostUi
 
     private void ShowAddresses()
     {
-        var lines = NetworkInfo.LocalAddresses().Select(a => $"{a.Address}   ({a.Interface})");
+        var lan = NetworkInfo.LanAddresses();
+        var net = NetworkInfo.InternetAddresses(_port);
+        var st = Net.PortMapper.Current?.Status;
+        string inet = st?.State switch
+        {
+            Net.InternetState.Open => "порт открыт на роутере",
+            Net.InternetState.NoUpnp => "роутер не открыл порт автоматически (UPnP)",
+            Net.InternetState.Cgnat => "провайдер выдаёт серый IP (CGNAT)",
+            Net.InternetState.Disabled => "выключено",
+            _ => "проверяется",
+        };
         MessageBox.Show(
-            "Адреса, по которым можно подключиться (порт " + _port + "):\n\n" + string.Join("\n", lines) +
-            "\n\nАдрес 100.x.x.x — это Tailscale, работает из любой сети.",
+            "Дома (порт " + _port + "):\n" + string.Join("\n", lan) +
+            "\n\nИз интернета: " + inet + (net.Count > 0 ? "\n" + string.Join("\n", net) : ""),
             "RemoteDesk: адреса", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 

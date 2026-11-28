@@ -318,7 +318,7 @@ class Connection(
      * Пробуем все адреса ПК одновременно (первый — сразу, остальные с шагом 250 мс).
      * Побеждает адрес, где прошло TLS-рукопожатие с НАШИМ сертификатом, а не просто TCP:
      * иначе «чужое» устройство, принявшее TCP (адрес Docker 172.17.x, прокси оператора), выигрывает гонку и всё виснет.
-     * Дома побеждает Wi-Fi, вне дома — Tailscale, без переключений вручную.
+     * Дома побеждает Wi-Fi, вне дома — внешний адрес через роутер, без переключений вручную.
      */
     private fun connectFirst(): Attempt {
         if (addresses.isEmpty()) throw java.net.UnknownHostException("адрес ПК не задан")
@@ -336,10 +336,11 @@ class Connection(
                     val raw = Socket()
                     raw.tcpNoDelay = true
                     raw.receiveBufferSize = 1 shl 20
-                    raw.connect(InetSocketAddress(addr, port), 6000)
+                    val (host, hostPort) = HostAddress.split(addr, port)
+                    raw.connect(InetSocketAddress(host, hostPort), 6000)
                     anyTcpReached = true
                     tcpReachedAddress = addr
-                    ssl = ctx.socketFactory.createSocket(raw, addr, port, true) as SSLSocket
+                    ssl = ctx.socketFactory.createSocket(raw, host, hostPort, true) as SSLSocket
                     ssl.soTimeout = 7000
                     try {
                         ssl.startHandshake()
@@ -376,7 +377,7 @@ class Connection(
         is java.net.SocketTimeoutException -> "ПК не отвечает (таймаут)"
         is java.net.ConnectException -> "Не удалось подключиться: хост не запущен, неверный адрес или порт закрыт брандмауэром"
         is java.net.UnknownHostException -> "Адрес не найден: ${e.message}"
-        is java.net.NoRouteToHostException -> "Нет маршрута до ПК (Tailscale включён?)"
+        is java.net.NoRouteToHostException -> "Нет маршрута до ПК"
         is javax.net.ssl.SSLException -> "Ошибка TLS: ${e.message}"
         is java.io.EOFException -> "Соединение закрыто"
         else -> e.message ?: e.javaClass.simpleName

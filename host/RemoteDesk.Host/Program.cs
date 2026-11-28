@@ -14,7 +14,7 @@ internal static class Program
           RemoteDeskHost.exe                 запуск (значок в трее); при первом запуске — окно с QR-кодом
           RemoteDeskHost.exe setup           задать пароль для ручного подключения (без QR)
           RemoteDeskHost.exe install         автозапуск с правами администратора + правило брандмауэра
-          RemoteDeskHost.exe firewall        только открыть порт в брандмауэре (локальная сеть + Tailscale)
+          RemoteDeskHost.exe firewall        только открыть порт в брандмауэре
           RemoteDeskHost.exe uninstall       убрать автозапуск и правило брандмауэра
           RemoteDeskHost.exe console         запуск с выводом лога в консоль (отладка)
           RemoteDeskHost.exe fingerprint     показать отпечаток сертификата
@@ -133,6 +133,8 @@ internal static class Program
             ui.DisconnectRequested += server.DisconnectActive;
 
             var serverTask = Task.Run(() => server.RunAsync(cts.Token));
+            using var portMapper = new PortMapper(cfg);
+            portMapper.Start();
             serverTask.ContinueWith(t =>
             {
                 if (t.IsFaulted)
@@ -188,9 +190,15 @@ internal static class Program
     {
         if (Installer.HasFirewallRule()) return;
         Log.Warn("Правило брандмауэра не найдено");
+        if (Installer.IsElevated())
+        {
+            // Запущены задачей автозапуска с правами администратора — обновляем правило молча.
+            Installer.Firewall(new[] { "firewall", "--quiet" });
+            if (Installer.HasFirewallRule()) return;
+        }
         var answer = MessageBox.Show(
             $"Брандмауэр Windows не пропускает подключения к порту {cfg.Port}: телефон будет писать «ПК не отвечает».\n\n" +
-            "Открыть порт только для домашней сети и Tailscale? (понадобятся права администратора)",
+            "Открыть порт? Из интернета будут пускаться только телефоны, привязанные по QR-коду. (понадобятся права администратора)",
             "RemoteDesk Host", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
         if (answer != DialogResult.Yes) return;
         int rc = Installer.RelaunchElevated(new[] { "firewall", "--quiet" });

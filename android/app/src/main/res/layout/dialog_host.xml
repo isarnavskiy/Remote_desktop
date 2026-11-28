@@ -26,7 +26,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:hint="Адрес: 192.168.1.10 или 100.x.x.x (Tailscale)">
+            android:hint="Адрес: 192.168.1.10 или внешний IP">
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/address"
                 android:layout_width="match_parent"

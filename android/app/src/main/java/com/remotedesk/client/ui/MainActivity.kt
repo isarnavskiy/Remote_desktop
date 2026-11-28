@@ -43,7 +43,7 @@ class MainActivity : AppCompatActivity() {
         empty = findViewById(R.id.emptyView)
         list.emptyView = empty
 
-        banner = findViewById(R.id.tailscaleBanner)
+        banner = findViewById(R.id.networkBanner)
 
         findViewById<ExtendedFloatingActionButton>(R.id.addHost).setOnClickListener { scanQr() }
         findViewById<MaterialButton>(R.id.scanButton).setOnClickListener { scanQr() }
@@ -105,21 +105,17 @@ class MainActivity : AppCompatActivity() {
 
     /** Подсказка про доступ вне дома: показываем, только если она чем-то поможет. */
     private fun updateBanner() {
-        val anyTs = hosts.any { h -> h.allAddresses().any { NetworkHints.isTailscale(it) } }
-        val installed = NetworkHints.isTailscaleInstalled(this)
         val net = NetworkHints.netState(this)
-        val (text, action) = when {
-            hosts.isEmpty() -> null to null
-            anyTs && !installed -> "🌍 Чтобы подключаться вне дома, установите Tailscale и войдите в тот же аккаунт, что на ПК  ›" to
-                NetworkHints.Action.INSTALL_TAILSCALE
-            anyTs && !net.wifi && !net.vpn -> "🌍 Вы не дома: включите Tailscale, чтобы подключиться к ПК  ›" to
-                NetworkHints.Action.OPEN_TAILSCALE
-            !anyTs && !net.wifi -> "🏠 Сейчас доступно только из домашнего Wi-Fi. Для доступа отовсюду включите Tailscale на ПК (трей → «Подключить телефон»)." to null
-            else -> null to null
+        val anyInternet = hosts.any { h -> h.allAddresses().any { NetworkHints.isInternet(it) } }
+        val text = when {
+            hosts.isEmpty() || net.wifi -> null
+            !anyInternet -> "🏠 Чтобы подключаться по мобильной сети, один раз подключитесь к ПК через домашний Wi-Fi — " +
+                "телефон запомнит его внешний адрес."
+            else -> null
         }
         banner.visibility = if (text == null) View.GONE else View.VISIBLE
         banner.text = text
-        banner.setOnClickListener { action?.let { NetworkHints.perform(this, it) } }
+        banner.setOnClickListener(null)
     }
 
     private fun refresh() {
@@ -132,8 +128,8 @@ class MainActivity : AppCompatActivity() {
                 v.findViewById<TextView>(R.id.hostName).text = h.name
                 val addrs = h.allAddresses()
                 val where = buildList {
-                    if (addrs.any { !NetworkHints.isTailscale(it) }) add("дома")
-                    if (addrs.any { NetworkHints.isTailscale(it) }) add("вне дома")
+                    if (addrs.any { !NetworkHints.isInternet(it) }) add("дома")
+                    if (addrs.any { NetworkHints.isInternet(it) }) add("вне дома")
                 }.joinToString(" и ")
                 v.findViewById<TextView>(R.id.hostAddress).text =
                     (if (where.isNotEmpty()) "Доступен $where" else h.address) +
@@ -247,7 +243,7 @@ class MainActivity : AppCompatActivity() {
                         port = p,
                         mac = macText,
                         encryptedPassword = encrypted,
-                        // Смена адреса (LAN → Tailscale) не сбрасывает отпечаток: сертификат ПК тот же.
+                        // Смена адреса (домашний → внешний) не сбрасывает отпечаток: сертификат ПК тот же.
                         pinSha256 = base.pinSha256,
                     ),
                 )

@@ -130,7 +130,7 @@ jobs:
           make_latest: true
           body: |
             **🖥 ПК:** скачайте `RemoteDeskHost-win-x64.zip`, распакуйте и запустите `RemoteDeskHost.exe`: появится окно с QR-кодом.
-            **📱 Телефон:** установите `RemoteDesk.apk` и нажмите «Сканировать QR-код». Дома подключение идёт по Wi-Fi, вне дома через Tailscale.
+            **📱 Телефон:** установите `RemoteDesk.apk` и нажмите «Сканировать QR-код». Дома подключение идёт по Wi-Fi, вне дома через интернет (ПК сам открывает порт на роутере).
 
             Инструкция: [docs/SETUP.md](https://github.com/${{ github.repository }}/blob/main/docs/SETUP.md) · сборка ${{ github.run_number }} (`${{ github.sha }}`)
           files: |

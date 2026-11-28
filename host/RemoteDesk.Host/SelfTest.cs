@@ -31,6 +31,14 @@ internal static class SelfTest
         Check(Convert.ToHexString(proof) == "893AAFE171710245BC8B167A864656575A31D90941046352905E2078C383124C", "AuthProof");
         Check(CertificateManager.FormatFingerprint(Enumerable.Repeat((byte)0xAB, 32).ToArray()) ==
               "ABAB ABAB ABAB ABAB ABAB ABAB ABAB ABAB", "Fingerprint format");
+        Check(PortMapper.IsNonPublic(System.Net.IPAddress.Parse("192.168.1.16"))
+              && PortMapper.IsNonPublic(System.Net.IPAddress.Parse("100.72.1.2"))
+              && !PortMapper.IsNonPublic(System.Net.IPAddress.Parse("203.0.113.7"))
+              && !NetworkInfo.IsLocalPeer(System.Net.IPAddress.Parse("100.72.1.2"))
+              && NetworkInfo.IsLocalPeer(System.Net.IPAddress.Parse("::ffff:10.0.0.5")), "Address classes");
+        var noMap = new InternetStatus(InternetState.Open, "203.0.113.7", 47801, null, null);
+        Check(noMap.Endpoint(47800) == "203.0.113.7:47801" && (noMap with { ExternalPort = 47800 }).Endpoint(47800) == "203.0.113.7",
+              "Internet endpoint");
 
         var ffmpeg = args.Length > 1 ? args[1] : Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
         try

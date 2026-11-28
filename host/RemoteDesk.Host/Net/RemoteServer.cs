@@ -20,7 +20,8 @@ public sealed class RemoteServer
     private readonly byte[] _certHash;
     private readonly IHostUi _ui;
     private readonly AuthThrottle _throttle;
-    private readonly SemaphoreSlim _handshakeSlots = new(4);
+    private readonly SemaphoreSlim _handshakeSlots = new(8);
+    private readonly Dictionary<IPAddress, int> _perIp = new();
     private readonly object _sync = new();
     private Session? _active;
 
@@ -43,7 +44,7 @@ public sealed class RemoteServer
     public async Task RunAsync(CancellationToken ct)
     {
         var listener = new TcpListener(IPAddress.IPv6Any, _cfg.Port);
-        listener.Server.DualMode = true; // IPv4 и IPv6 (Tailscale выдаёт оба)
+        listener.Server.DualMode = true; // IPv4 и IPv6 (мобильные сети часто дают IPv6)
         listener.Start();
         Log.Info($"Хост слушает порт {_cfg.Port}");
         try
@@ -63,11 +64,36 @@ public sealed class RemoteServer
 
     private async Task HandleClientAsync(TcpClient tcp, CancellationToken ct)
     {
-        string remote = tcp.Client.RemoteEndPoint is IPEndPoint ep
-            ? $"{(ep.Address.IsIPv4MappedToIPv6 ? ep.Address.MapToIPv4() : ep.Address)}"
-            : "?";
+        var remoteIp = tcp.Client.RemoteEndPoint is IPEndPoint ep
+            ? (ep.Address.IsIPv4MappedToIPv6 ? ep.Address.MapToIPv4() : ep.Address)
+            : IPAddress.None;
+        string remote = remoteIp.ToString();
+        bool local = NetworkInfo.IsLocalPeer(remoteIp);
 
-        Log.Info($"Входящее подключение от {remote}");
+        Log.Info($"Входящее подключение от {remote}{(local ? "" : " (интернет)")}");
+        // Порт открыт в интернет: не даём одному адресу занять все слоты рукопожатия.
+        lock (_perIp)
+        {
+            _perIp.TryGetValue(remoteIp, out var n);
+            if (n >= 2) { tcp.Dispose(); return; }
+            _perIp[remoteIp] = n + 1;
+        }
+        try
+        {
+            await HandleClientCoreAsync(tcp, remote, local, ct);
+        }
+        finally
+        {
+            lock (_perIp)
+            {
+                if (_perIp.TryGetValue(remoteIp, out var n) && n > 1) _perIp[remoteIp] = n - 1;
+                else _perIp.Remove(remoteIp);
+            }
+        }
+    }
+
+    private async Task HandleClientCoreAsync(TcpClient tcp, string remote, bool local, CancellationToken ct)
+    {
         if (!await _handshakeSlots.WaitAsync(0, ct))
         {
             tcp.Dispose(); // слишком много одновременных попыток
@@ -85,7 +111,7 @@ public sealed class RemoteServer
 
             using (var hs = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                hs.CancelAfter(TimeSpan.FromSeconds(20));
+                hs.CancelAfter(TimeSpan.FromSeconds(local ? 20 : 12));
                 await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                 {
                     ServerCertificate = _cert,
@@ -94,7 +120,7 @@ public sealed class RemoteServer
                     CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
                 }, hs.Token);
 
-                session = await AuthenticateAsync(ssl, remote, hs.Token);
+                session = await AuthenticateAsync(ssl, remote, local, hs.Token);
             }
         }
         catch (Exception ex) when (ex is IOException or AuthenticationException or OperationCanceledException
@@ -145,7 +171,7 @@ public sealed class RemoteServer
         }
     }
 
-    private async Task<Session?> AuthenticateAsync(SslStream ssl, string remote, CancellationToken ct)
+    private async Task<Session?> AuthenticateAsync(SslStream ssl, string remote, bool local, CancellationToken ct)
     {
         var helloMsg = await Wire.ReadAsync(ssl, Wire.MaxPreAuthPayload, ct);
         if (helloMsg.Type != MsgType.ClientHello) throw new InvalidDataException("Ожидался ClientHello");
@@ -163,10 +189,16 @@ public sealed class RemoteServer
             device = _cfg.FindDevice(hello.DeviceId);
             if (device == null)
             {
-                _throttle.Fail();
+                // Без блокировки: ключи устройств случайные 256-битные, перебирать их бессмысленно,
+                // а общая блокировка позволила бы чужому сканеру из интернета запереть настоящего владельца.
                 await SendResult(ssl, false, "Этот телефон больше не привязан к ПК. Отсканируйте QR-код заново (значок RemoteDesk в трее → «Подключить телефон»).", 0, ct);
                 return null;
             }
+        }
+        else if (!local)
+        {
+            await SendResult(ssl, false, "Из интернета можно подключиться только телефоном, привязанным по QR-коду. Пароль работает лишь в домашней сети.", 0, ct);
+            return null;
         }
         else if (!_cfg.HasPassword)
         {
@@ -174,7 +206,7 @@ public sealed class RemoteServer
             return null;
         }
 
-        var wait = _throttle.RetryAfter();
+        var wait = device == null ? _throttle.RetryAfter() : TimeSpan.Zero;
         if (wait > TimeSpan.Zero)
         {
             await SendResult(ssl, false, "Слишком много неверных паролей. Подождите.", (int)Math.Ceiling(wait.TotalSeconds), ct);
@@ -198,15 +230,15 @@ public sealed class RemoteServer
         var expected = AuthProof.Compute(key, nonce, _certHash);
         if (!CryptographicOperations.FixedTimeEquals(expected, authMsg.Payload))
         {
-            _throttle.Fail();
-            Log.Warn($"Неверный пароль от {remote} ({hello.Client})");
+            if (device == null) _throttle.Fail();
+            Log.Warn($"Неверный {(device == null ? "пароль" : "ключ устройства")} от {remote} ({hello.Client})");
             _ui.Notify("RemoteDesk", $"Неудачная попытка входа с {remote}");
             await Task.Delay(1000, ct); // замедляем перебор
             await SendResult(ssl, false, "Неверный пароль", 0, ct);
             return null;
         }
 
-        _throttle.Success();
+        if (device == null) _throttle.Success();
         if (device != null)
         {
             bool firstTime = device.Pending;
@@ -218,14 +250,14 @@ public sealed class RemoteServer
         return new Session(ssl, _cfg, _ui, hello, remote);
     }
 
-    private static Task SendResult(SslStream ssl, bool ok, string? error, int retryAfter, CancellationToken ct) =>
+    private Task SendResult(SslStream ssl, bool ok, string? error, int retryAfter, CancellationToken ct) =>
         WriteAsync(ssl, Wire.EncodeJson(MsgType.AuthResult, new AuthResultDto
         {
             Ok = ok,
             Error = error,
             RetryAfterSec = retryAfter,
             Host = Environment.MachineName,
-            Addresses = ok ? NetworkInfo.ConnectableAddresses() : null,
+            Addresses = ok ? NetworkInfo.ConnectableAddresses(_cfg.Port) : null,
         }), ct);
 
     private static async Task WriteAsync(Stream s, byte[] data, CancellationToken ct)

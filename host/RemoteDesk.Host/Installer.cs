@@ -18,7 +18,8 @@ namespace RemoteDesk.Host;
 internal static class Installer
 {
     private const string TaskName = "RemoteDesk Host";
-    private const string FirewallRule = "RemoteDesk Host";
+    private const string FirewallRule = "RemoteDesk Host (internet)";
+    private const string LegacyFirewallRule = "RemoteDesk Host";
 
     public static int Install(string[] args)
     {
@@ -74,7 +75,7 @@ internal static class Installer
         File.Delete(xmlPath);
         if (rc != 0) { Console.WriteLine("Не удалось создать задачу."); if (!quiet) ConsoleUi.Pause(); return rc; }
 
-        Console.WriteLine("Добавляю правило брандмауэра (только локальная сеть и Tailscale)…");
+        Console.WriteLine("Добавляю правило брандмауэра…");
         if (!AddFirewallRule(cfg.Port, exe))
             Console.WriteLine("Правило брандмауэра не добавилось, добавьте вручную (см. docs/SETUP.md).");
 
@@ -101,7 +102,7 @@ internal static class Installer
         if (!quiet)
         {
             ConsoleUi.Open();
-            Console.WriteLine(ok ? $"Порт {cfg.Port} открыт для локальной сети и Tailscale." : "Не удалось добавить правило.");
+            Console.WriteLine(ok ? $"Порт {cfg.Port} открыт в брандмауэре." : "Не удалось добавить правило.");
             ConsoleUi.Pause();
         }
         return ok ? 0 : 1;
@@ -133,17 +134,19 @@ internal static class Installer
     /// <summary>
     /// Удаляет все правила для нашего exe (включая автоматические БЛОКИРУЮЩИЕ, которые Windows создаёт,
     /// если в окне «Разрешить доступ?» нажать «Отмена»; блокирующее правило сильнее разрешающего),
-    /// затем добавляет разрешение на порт только для локальной подсети и Tailscale, для всех профилей сети
+    /// затем добавляет разрешение на порт для всех адресов (нужно для подключения по мобильной сети;
+    /// из интернета хост пускает только телефоны с ключом из QR-кода) и всех профилей сети
     /// (домашняя сеть в Windows часто помечена как «Общедоступная»).
     /// </summary>
     private static bool AddFirewallRule(int port, string exe)
     {
         RunTool("netsh.exe", quietOnError: true, "advfirewall", "firewall", "delete", "rule", "name=all", $"program={exe}");
         RunTool("netsh.exe", quietOnError: true, "advfirewall", "firewall", "delete", "rule", $"name={FirewallRule}");
+        RunTool("netsh.exe", quietOnError: true, "advfirewall", "firewall", "delete", "rule", $"name={LegacyFirewallRule}");
         int rc = RunTool("netsh.exe", "advfirewall", "firewall", "add", "rule",
             $"name={FirewallRule}", "dir=in", "action=allow", "protocol=TCP",
             $"localport={port}", $"program={exe}",
-            "remoteip=LocalSubnet,100.64.0.0/10,fd7a:115c:a1e0::/48",
+            "remoteip=any",
             "profile=any", "enable=yes");
         if (rc == 0) Log.Info($"Правило брандмауэра для порта {port} добавлено");
         return rc == 0;
@@ -156,6 +159,7 @@ internal static class Installer
         RunTool("schtasks.exe", "/End", "/TN", TaskName);
         RunTool("schtasks.exe", "/Delete", "/TN", TaskName, "/F");
         RunTool("netsh.exe", "advfirewall", "firewall", "delete", "rule", $"name={FirewallRule}");
+        RunTool("netsh.exe", quietOnError: true, "advfirewall", "firewall", "delete", "rule", $"name={LegacyFirewallRule}");
         Console.WriteLine("Автозапуск и правило брандмауэра удалены. Настройки остались в " + Paths.DataDir);
         ConsoleUi.Pause();
         return 0;

@@ -21,110 +21,79 @@ public static class NetworkInfo
         }
     }
 
-    public static bool IsTailscale(IPAddress a)
-    {
-        var b = a.GetAddressBytes();
-        return b.Length == 4 && b[0] == 100 && b[1] >= 64 && b[1] <= 127;
-    }
-
     /// <summary>
     /// Адреса, по которым телефон может достучаться до ПК: сначала домашняя сеть (адаптеры со шлюзом),
-    /// затем Tailscale. Виртуальные адаптеры (Hyper-V, WSL, VirtualBox, VMware) и 169.254.x.x отбрасываются.
+    /// затем внешний адрес из интернета (проброс порта на роутере) и глобальный IPv6.
+    /// Виртуальные адаптеры (Hyper-V, WSL, VirtualBox, VMware, Docker) и 169.254.x.x отбрасываются.
     /// Этот список попадает в QR-код и обновляется на телефоне при каждом подключении.
     /// </summary>
-    public static List<string> ConnectableAddresses()
+    public static List<string> ConnectableAddresses(int port) =>
+        LanAddresses().Concat(InternetAddresses(port)).Distinct().ToList();
+
+    public static List<string> LanAddresses()
     {
         var lan = new List<(string Addr, bool Gateway)>();
-        var tailscale = new List<string>();
-        foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
-        {
-            if (ni.OperationalStatus != OperationalStatus.Up) continue;
-            if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-            var name = (ni.Name + " " + ni.Description).ToLowerInvariant();
-            bool virtualAdapter = name.Contains("vethernet") || name.Contains("hyper-v") || name.Contains("virtualbox")
-                                  || name.Contains("vmware") || name.Contains("wsl") || name.Contains("docker")
-                                  || name.Contains("virtual") || name.Contains("loopback");
-            var props = ni.GetIPProperties();
-            bool hasGateway = props.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork
-                                                             && !g.Address.Equals(IPAddress.Any));
+        foreach (var (ni, props, hasGateway) in RealAdapters())
             foreach (var ua in props.UnicastAddresses)
             {
                 var a = ua.Address;
                 if (a.AddressFamily != AddressFamily.InterNetwork) continue;
                 var b = a.GetAddressBytes();
                 if (b[0] == 169 && b[1] == 254) continue;
-                if (IsTailscale(a)) { tailscale.Add(a.ToString()); continue; }
-                if (virtualAdapter) continue;
                 lan.Add((a.ToString(), hasGateway));
             }
-        }
         // Адаптеры без шлюза (мосты Docker/WSL вроде 172.17.0.1, прямые кабели) телефону не доступны —
         // отдаём их, только если других вариантов нет.
         var reachable = lan.Any(x => x.Gateway) ? lan.Where(x => x.Gateway) : lan;
-        return reachable.Select(x => x.Addr).Concat(tailscale).Distinct().ToList();
-    }
-}
-
-public enum TailscaleState { NotInstalled, NotConnected, Connected }
-
-/// <summary>Помощник для Tailscale на ПК: определить состояние, установить, войти.</summary>
-public static class TailscaleHelper
-{
-    private static string Dir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale");
-    private static string Cli => Path.Combine(Dir, "tailscale.exe");
-    private static string Gui => Path.Combine(Dir, "tailscale-ipn.exe");
-
-    public static string? Address()
-    {
-        foreach (var (addr, _) in NetworkInfo.LocalAddresses())
-            if (IPAddress.TryParse(addr, out var ip) && NetworkInfo.IsTailscale(ip)) return addr;
-        return null;
+        return reachable.Select(x => x.Addr).Distinct().ToList();
     }
 
-    public static TailscaleState State()
+    /// <summary>Внешний IPv4 (через роутер) и постоянный глобальный IPv6 — для подключения по мобильной сети.</summary>
+    public static List<string> InternetAddresses(int port)
     {
-        if (Address() != null) return TailscaleState.Connected;
-        return File.Exists(Cli) || File.Exists(Gui) ? TailscaleState.NotConnected : TailscaleState.NotInstalled;
-    }
-
-    /// <summary>Тихая установка через winget (есть в Windows 11), иначе — страница загрузки.</summary>
-    public static void Install()
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("winget.exe")
+        var list = new List<string>();
+        var st = Net.PortMapper.Current?.Status;
+        if (st != null && (st.State is Net.InternetState.Open or Net.InternetState.NoUpnp) && st.Endpoint(port) is { } ep)
+            list.Add(ep);
+        int v6 = 0;
+        foreach (var (_, props, _) in RealAdapters())
+            foreach (var ua in props.UnicastAddresses)
             {
-                UseShellExecute = true,
-                WindowStyle = ProcessWindowStyle.Minimized,
-            };
-            foreach (var a in new[] { "install", "--id", "Tailscale.Tailscale", "-e", "--silent",
-                         "--accept-source-agreements", "--accept-package-agreements" })
-                psi.ArgumentList.Add(a);
-            Process.Start(psi);
-        }
-        catch
+                var a = ua.Address;
+                if (a.AddressFamily != AddressFamily.InterNetworkV6) continue;
+                if (a.IsIPv6LinkLocal || a.IsIPv6SiteLocal || a.IsIPv6Teredo || Net.PortMapper.IsNonPublic(a)) continue;
+                if ((a.GetAddressBytes()[0] & 0xE0) != 0x20) continue; // только глобальные 2000::/3
+                if (ua.SuffixOrigin == SuffixOrigin.Random) continue;   // временные адреса меняются каждый день
+                if (v6 < 2) { list.Add(a.ToString()); v6++; }
+            }
+        return list;
+    }
+
+    private static IEnumerable<(NetworkInterface Ni, IPInterfaceProperties Props, bool HasGateway)> RealAdapters()
+    {
+        foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
         {
-            OpenUrl("https://tailscale.com/download/windows");
+            if (ni.OperationalStatus != OperationalStatus.Up) continue;
+            if (ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+            var name = (ni.Name + " " + ni.Description).ToLowerInvariant();
+            bool virtualAdapter = name.Contains("vethernet") || name.Contains("hyper-v") || name.Contains("virtualbox")
+                                  || name.Contains("vmware") || name.Contains("wsl") || name.Contains("docker")
+                                  || name.Contains("virtual") || name.Contains("loopback")
+                                  || name.Contains("tailscale") || name.Contains("zerotier") || name.Contains("wireguard");
+            if (virtualAdapter) continue;
+            var props = ni.GetIPProperties();
+            bool hasGateway = props.GatewayAddresses.Any(g => !g.Address.Equals(IPAddress.Any) && !g.Address.Equals(IPAddress.IPv6Any));
+            yield return (ni, props, hasGateway);
         }
     }
 
-    /// <summary>Открывает вход в Tailscale (в браузере).</summary>
-    public static void Login()
-    {
-        try
-        {
-            if (File.Exists(Gui)) Process.Start(new ProcessStartInfo(Gui) { UseShellExecute = true });
-            if (File.Exists(Cli))
-                Process.Start(new ProcessStartInfo(Cli, "login") { UseShellExecute = false, CreateNoWindow = true });
-        }
-        catch (Exception ex)
-        {
-            Log.Warn("Не удалось запустить вход в Tailscale: " + ex.Message);
-        }
-    }
+    /// <summary>Подключение из домашней сети (частные адреса и link-local), а не из интернета.</summary>
+    public static bool IsLocalPeer(IPAddress a) => Net.PortMapper.IsNonPublic(a) && !IsCgnatRange(a);
 
-    public static void OpenUrl(string url)
+    private static bool IsCgnatRange(IPAddress a)
     {
-        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+        if (a.IsIPv4MappedToIPv6) a = a.MapToIPv4();
+        var b = a.GetAddressBytes();
+        return b.Length == 4 && b[0] == 100 && b[1] >= 64 && b[1] <= 127;
     }
 }
