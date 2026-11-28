@@ -85,13 +85,24 @@ internal static class Program
     }
 
     private const string MutexName = @"Local\RemoteDeskHost";
+    private const string ShowEventName = @"Local\RemoteDeskHost.ShowPairing";
 
     private static int Run(bool withConsole)
     {
         // Ждём несколько секунд: при перезапуске через задачу старый экземпляр ещё закрывается.
         using var mutex = new Mutex(false, MutexName);
+        using var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
         bool owned;
-        try { owned = mutex.WaitOne(TimeSpan.FromSeconds(8)); }
+        try
+        {
+            owned = mutex.WaitOne(0);
+            if (!owned)
+            {
+                // Хост уже запущен (часто — свёрнут в трей): просим его показать окно с QR-кодом.
+                showEvent.Set();
+                owned = mutex.WaitOne(TimeSpan.FromSeconds(8)); // успеем, если старый экземпляр как раз перезапускается
+            }
+        }
         catch (AbandonedMutexException) { owned = true; }
         if (!owned)
         {
@@ -134,8 +145,19 @@ internal static class Program
                 }
             }, TaskScheduler.Default);
 
-            // Первый запуск (ни одного телефона) — сразу мастер с QR-кодом. Иначе — только проверка брандмауэра.
-            if (!cfg.HasPairedDevices && !cfg.HasPassword) ui.ShowPairing();
+            // Повторный запуск exe, пока хост работает, открывает окно с QR-кодом.
+            var showThread = new Thread(() =>
+            {
+                while (true)
+                {
+                    showEvent.WaitOne();
+                    ui.RequestShowPairing();
+                }
+            }) { IsBackground = true, Name = "show-pairing" };
+            showThread.Start();
+
+            // Пока не привязан ни один телефон — сразу окно с QR-кодом (там же брандмауэр и автозапуск).
+            if (!cfg.HasPairedDevices) ui.ShowPairing();
             else EnsureFirewall(cfg);
 
             Application.Run(ui);

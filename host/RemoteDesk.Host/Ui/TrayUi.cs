@@ -138,16 +138,27 @@ public sealed class TrayUi : ApplicationContext, IHostUi
         _icon.ShowBalloonTip(5000, "RemoteDesk", $"Телефон «{name}» привязан", ToolTipIcon.Info);
     }, null);
 
+    public void RequestShowPairing() => _ui.Post(_ => ShowPairing(), null);
+
     public void ShowPairing()
     {
-        if (_pairForm is { IsDisposed: false })
+        try
         {
+            if (_pairForm is not { IsDisposed: false })
+                _pairForm = new PairForm(_cfg, _certHash, this);
+            if (_pairForm.WindowState == FormWindowState.Minimized) _pairForm.WindowState = FormWindowState.Normal;
+            // Окно из трея Windows любит открывать «за» другими: на мгновение поверх всех.
+            _pairForm.TopMost = true;
+            _pairForm.Show();
             _pairForm.Activate();
-            return;
+            _pairForm.TopMost = false;
         }
-        _pairForm = new PairForm(_cfg, _certHash, this);
-        _pairForm.Show();
-        _pairForm.Activate();
+        catch (Exception ex)
+        {
+            Log.Error("Не удалось открыть окно подключения", ex);
+            MessageBox.Show("Не удалось открыть окно подключения:\n" + ex.Message + "\n\nПодробности в " + Paths.LogFile,
+                "RemoteDesk Host", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
     }
 
     private void RebuildDevicesMenu()
