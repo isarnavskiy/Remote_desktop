@@ -42,7 +42,8 @@ public static class NetworkInfo
             if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
             var name = (ni.Name + " " + ni.Description).ToLowerInvariant();
             bool virtualAdapter = name.Contains("vethernet") || name.Contains("hyper-v") || name.Contains("virtualbox")
-                                  || name.Contains("vmware") || name.Contains("wsl") || name.Contains("docker");
+                                  || name.Contains("vmware") || name.Contains("wsl") || name.Contains("docker")
+                                  || name.Contains("virtual") || name.Contains("loopback");
             var props = ni.GetIPProperties();
             bool hasGateway = props.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork
                                                              && !g.Address.Equals(IPAddress.Any));
@@ -57,7 +58,10 @@ public static class NetworkInfo
                 lan.Add((a.ToString(), hasGateway));
             }
         }
-        return lan.OrderByDescending(x => x.Gateway).Select(x => x.Addr).Concat(tailscale).Distinct().ToList();
+        // Адаптеры без шлюза (мосты Docker/WSL вроде 172.17.0.1, прямые кабели) телефону не доступны —
+        // отдаём их, только если других вариантов нет.
+        var reachable = lan.Any(x => x.Gateway) ? lan.Where(x => x.Gateway) : lan;
+        return reachable.Select(x => x.Addr).Concat(tailscale).Distinct().ToList();
     }
 }
 

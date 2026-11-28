@@ -118,20 +118,18 @@ class Connection(
     // ---------- основной цикл ----------
 
     private fun runReader() {
-        val trust = PinningTrustManager(pinnedSha256Hex)
+        var trust = PinningTrustManager(pinnedSha256Hex)
         var tcpConnected = false
         try {
-            val ctx = SSLContext.getInstance("TLS")
-            ctx.init(null, arrayOf(trust), SecureRandom())
-
-            val (raw, address) = connectFirst()
+            val attempt = connectFirst()
+            val ssl = attempt.ssl
+            val address = attempt.address
+            trust = attempt.trust
             usedAddress = address
             tcpConnected = true
-            val ssl = ctx.socketFactory.createSocket(raw, address, port, true) as SSLSocket
             socket = ssl
             if (closed) { ssl.close(); return }
             ssl.soTimeout = 20_000
-            ssl.startHandshake()
 
             val input = DataInputStream(BufferedInputStream(ssl.inputStream, 1 shl 16))
             val output = DataOutputStream(BufferedOutputStream(ssl.outputStream, 1 shl 16))
@@ -197,10 +195,14 @@ class Connection(
             closed = true
             try { socket?.close() } catch (_: IOException) {}
             when {
-                trust.mismatch -> listener.onDisconnected(
+                trust.mismatch || pinMismatch -> listener.onDisconnected(
                     "ВНИМАНИЕ: сертификат ПК изменился. Если вы не переустанавливали хост, " +
                         "кто-то может перехватывать соединение. Сбросьте отпечаток в настройках ПК, " +
                         "только если уверены.", true,
+                )
+                !tcpConnected && anyTcpReached -> listener.onDisconnected(
+                    "ПК принял подключение, но защищённое соединение не установилось: ${humanize(e)}. " +
+                        "Перезапустите RemoteDesk Host на ПК; если не поможет — пришлите host.log.", false,
                 )
                 !tcpConnected -> listener.onDisconnected(unreachableReason(e), false, unreachable = true)
                 else -> listener.onDisconnected(humanize(e), false)
@@ -304,37 +306,59 @@ class Connection(
         }
     }
 
+    private class Attempt(val ssl: SSLSocket, val address: String, val trust: PinningTrustManager)
+
+    @Volatile private var pinMismatch = false
+    @Volatile private var anyTcpReached = false
+
     /**
-     * Пробуем все адреса ПК одновременно (домашний — сразу, остальные с небольшой задержкой),
-     * побеждает первый ответивший. Дома это LAN, вне дома — Tailscale, без переключений вручную.
+     * Пробуем все адреса ПК одновременно (первый — сразу, остальные с шагом 250 мс).
+     * Побеждает адрес, где прошло TLS-рукопожатие с НАШИМ сертификатом, а не просто TCP:
+     * иначе «чужое» устройство, принявшее TCP (адрес Docker 172.17.x, прокси оператора), выигрывает гонку и всё виснет.
+     * Дома побеждает Wi-Fi, вне дома — Tailscale, без переключений вручную.
      */
-    private fun connectFirst(): Pair<Socket, String> {
+    private fun connectFirst(): Attempt {
         if (addresses.isEmpty()) throw java.net.UnknownHostException("адрес ПК не задан")
         val won = java.util.concurrent.atomic.AtomicBoolean(false)
         val results = java.util.concurrent.LinkedBlockingQueue<Any>()
         addresses.forEachIndexed { i, addr ->
             Thread({
+                var ssl: SSLSocket? = null
                 try {
                     if (i > 0) Thread.sleep(250L * i)
-                    if (won.get()) { results.offer(IOException("skip")); return@Thread }
-                    val s = Socket()
-                    s.tcpNoDelay = true
-                    s.receiveBufferSize = 1 shl 20
-                    s.connect(InetSocketAddress(addr, port), 8000)
-                    if (won.compareAndSet(false, true)) results.offer(s to addr) else s.close()
+                    if (won.get()) { results.offer(SKIP); return@Thread }
+                    val trust = PinningTrustManager(pinnedSha256Hex)
+                    val ctx = SSLContext.getInstance("TLS")
+                    ctx.init(null, arrayOf(trust), SecureRandom())
+                    val raw = Socket()
+                    raw.tcpNoDelay = true
+                    raw.receiveBufferSize = 1 shl 20
+                    raw.connect(InetSocketAddress(addr, port), 6000)
+                    anyTcpReached = true
+                    ssl = ctx.socketFactory.createSocket(raw, addr, port, true) as SSLSocket
+                    ssl.soTimeout = 7000
+                    try {
+                        ssl.startHandshake()
+                    } catch (e: Exception) {
+                        if (trust.mismatch) pinMismatch = true
+                        throw e
+                    }
+                    if (won.compareAndSet(false, true)) results.offer(Attempt(ssl, addr, trust)) else ssl.close()
                 } catch (e: Exception) {
+                    try { ssl?.close() } catch (_: Exception) {}
+                    Log.w(TAG, "attempt $addr failed: $e")
                     results.offer(e)
                 }
             }, "rd-connect-$i").start()
         }
         var lastError: Exception? = null
         for (attempt in addresses.indices) {
-            val r = results.poll(12, TimeUnit.SECONDS) ?: break
-            if (r is Pair<*, *>) {
-                @Suppress("UNCHECKED_CAST")
-                return r as Pair<Socket, String>
+            val r = results.poll(20, TimeUnit.SECONDS) ?: break
+            if (r is Attempt) return r
+            if (r is Exception) {
+                // Ошибку подмены сертификата или TLS показываем охотнее, чем «таймаут» с недоступного адреса.
+                if (lastError == null || r is javax.net.ssl.SSLException) lastError = r
             }
-            if (r is Exception && r.message != "skip") lastError = r
         }
         throw lastError ?: java.net.SocketTimeoutException()
     }
@@ -356,5 +380,6 @@ class Connection(
 
     companion object {
         private const val TAG = "RemoteDesk"
+        private val SKIP = Any()
     }
 }
