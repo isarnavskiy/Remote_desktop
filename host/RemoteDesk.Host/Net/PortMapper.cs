@@ -46,7 +46,7 @@ public sealed class PortMapper : IDisposable
     private readonly HostConfig _cfg;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _cts = new();
-    private Timer? _timer;
+    private System.Threading.Timer? _timer;
     private Gateway? _mapped;
     private int _mappedPort;
 
@@ -63,7 +63,7 @@ public sealed class PortMapper : IDisposable
 
     public void Start()
     {
-        _timer = new Timer(_ => _ = RefreshAsync(), null, TimeSpan.FromSeconds(1), Renew);
+        _timer = new System.Threading.Timer(_ => _ = RefreshAsync(), null, TimeSpan.FromSeconds(1), Renew);
         NetworkChange.NetworkAddressChanged += OnNetworkChanged;
     }
 
